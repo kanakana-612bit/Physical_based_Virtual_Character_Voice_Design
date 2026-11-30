@@ -1,0 +1,18 @@
+{
+  "schema_version": "seed_f0_benchmark_experiment_0.1",
+  "created_at": "2026-07-21T19:15:28.666488+09:00",
+  "purpose": "Compare median F0 from low-step and final-step generations using the same seed and conditioning.",
+  "sample_count": 10,
+  "seed_start": 184568213,
+  "low_steps": 4,
+  "final_steps": 40,
+  "analysis_seconds": 3.0,
+  "target_f0_hz": 247.07,
+  "text_sha256": "7c139cbd13fb438c09907555ed106bde869894ed072f9b0da1bc4fc72a616200",
+  "caption_sha256": "4621572898b63f3445958822220d88a0919c80c850751e65041a0bdbd738ac4b",
+  "model": "irodori-vdes",
+  "caption_guidance_scale": 3.0,
+  "duration_scale": 1.0,
+  "postprocess_enabled": false,
+  "profile_source_sha256": "07d042e614a8b0bf5d97a622698800bf66dec144459935009d66aee433bad19d"
+}

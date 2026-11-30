@@ -1,0 +1,17 @@
+character_voice_profile.json
+preview_*.wav
+/*.wav
+*.tmp
+*.log
+*.pyc
+__pycache__/
+data/source_pdfs/
+tmp/
+runtime/
+Outputs/
+evaluation_results/
+speaker_condition_results/
+benchmark_results/*
+!benchmark_results/published/
+!benchmark_results/published/**
+server.character_voice_designer.json

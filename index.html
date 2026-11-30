@@ -1,0 +1,1656 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CharacterVoiceDesigner</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body class="public-release">
+    <header class="app-header">
+      <div class="header-leading">
+        <div>
+          <h1>Character Voice Design Lab <span class="version-badge">Ver 0.2 / Public Preview</span></h1>
+          <p>外見から声道を設計し、再現可能な話者条件へ接続する</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <label class="header-field language-field">
+          表示言語
+          <select id="interfaceLanguageSelect" aria-label="表示言語">
+            <option value="ja" selected>日本語</option>
+          </select>
+        </label>
+        <button id="loadProjectBtn" type="button">プロファイル読込</button>
+        <label class="header-field project-title-field">
+          話者プロフィール名
+          <input id="projectTitleInput" type="text" value="voice_profile" maxlength="80" />
+        </label>
+        <button id="saveProjectBtn">保存</button>
+        <input id="loadProjectInput" type="file" accept=".zip,.json,application/zip,application/json" hidden />
+      </div>
+    </header>
+
+    <nav class="workflow-nav" aria-label="話者設計工程">
+      <div class="workflow-steps">
+        <button class="tab-button workflow-step active" data-tab-target="setupTab"><span>01</span>画像と特徴点</button>
+        <button class="tab-button workflow-step" data-tab-target="physicalModelTab"><span>02</span>物理モデル</button>
+        <button class="tab-button workflow-step" data-tab-target="vowelTab"><span>03</span>母音確認</button>
+        <button class="tab-button workflow-step" data-tab-target="seedSearchTab"><span>04</span>Seed探索</button>
+        <button class="tab-button workflow-step" data-tab-target="speakerTrainingTab"><span>05</span>話者学習</button>
+        <button class="tab-button workflow-step" data-tab-target="finalPreviewTab"><span>06</span>最終確認</button>
+      </div>
+      <div class="workflow-tools" aria-label="補助画面">
+        <button class="tab-button utility-tab" data-tab-target="referenceTab">資料・方針</button>
+      </div>
+    </nav>
+
+    <main class="workspace">
+      <section id="setupTab" class="tab-panel active" aria-label="基本情報">
+        <section class="pane input-pane" aria-label="基本情報">
+          <div class="stage-heading">
+            <span class="stage-number">01</span>
+            <div><span class="section-kicker">Source design</span><h2>画像と基本情報</h2></div>
+          </div>
+          <p class="stage-description">3方向の参照画像と身体条件を入力し、ランドマークを手動で合わせます。</p>
+
+          <div class="upload-grid">
+            <label class="drop-zone">
+              <span>全身正面画像</span>
+              <input id="bodyImageInput" type="file" accept="image/*" />
+            </label>
+            <label class="drop-zone">
+              <span>頭頚部・顔正面画像</span>
+              <input id="faceImageInput" type="file" accept="image/*" />
+            </label>
+            <label class="drop-zone">
+              <span>頭頚部・顔側面画像</span>
+              <input id="profileImageInput" type="file" accept="image/*" />
+            </label>
+          </div>
+
+          <h2 class="section-heading">基本プロファイル</h2>
+          <div class="form-grid">
+            <label>
+              年齢
+              <input id="ageInput" type="number" min="0" max="120" value="17" />
+            </label>
+            <label>
+              性別区分
+              <select id="sexInput">
+                <option value="female">female</option>
+                <option value="male">male</option>
+                <option value="neutral">neutral</option>
+              </select>
+            </label>
+            <label>
+              身長 cm
+              <input id="heightInput" type="number" min="30" max="240" step="0.1" value="158" />
+            </label>
+            <label>
+              体重 kg
+              <input id="weightInput" type="number" min="2" max="250" step="0.1" value="47" />
+            </label>
+            <label>
+              体脂肪率 %
+              <input id="bodyFatInput" type="number" min="0" max="80" step="0.1" />
+            </label>
+            <label>
+              主言語
+              <select id="primaryLanguageInput">
+                <option value="ja-JP">日本語</option>
+                <option value="en">英語</option>
+                <option value="other">その他・未指定</option>
+              </select>
+            </label>
+            <label>
+              音素ターゲット
+              <select id="phoneticTargetProfileInput">
+                <option value="ja_JP_standard_neutral_aggregate_0_1" selected>日本語（標準語・中立母音）</option>
+                <option value="general_five_vowel_engineering_0_1">一般的5母音（比較用）</option>
+              </select>
+            </label>
+            <label>
+              形態参照集団
+              <select id="populationInput">
+                <option value="General">General</option>
+                <option value="Japanese_public_aggregate">Japanese / public aggregate</option>
+              </select>
+            </label>
+            <label>
+              参照画像の表現
+              <select id="referenceImageStyleInput">
+                <option value="illustration" selected>イラスト／デフォルメ</option>
+                <option value="photo_realistic">写真／写実的表現</option>
+              </select>
+            </label>
+            <label>
+              推定データソース
+              <select id="dataSourceInput">
+                <option value="current_mvp">MVP priors</option>
+                <option value="japanese_age_band_planned">日本人年齢階級 priors</option>
+                <option value="manual_design">Manual design</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="inline-actions">
+            <button id="analyzeBtn" class="primary" type="button">解析</button>
+            <span id="extractionStatus" class="status-line">初期点はシェーマ上の仮配置です。各点を直接つかんで調整してください。</span>
+          </div>
+
+          <section class="composition-guide" aria-label="BMIと体脂肪率設定ガイド">
+            <div class="composition-metrics">
+              <div class="composition-metric">
+                <span>算出BMI</span>
+                <strong id="computedBmi">-</strong>
+                <small id="computedBmiClass">身長・体重から計算</small>
+              </div>
+              <div class="composition-metric">
+                <span>同年代統計参照中心</span>
+                <strong id="referenceBmiMedian">-</strong>
+                <small id="referenceBmiNote">参照可能な年齢階級データを表示</small>
+              </div>
+              <div class="composition-metric">
+                <span>差分</span>
+                <strong id="bmiDelta">-</strong>
+                <small id="bmiReferenceSource">BMI kg/m2</small>
+              </div>
+            </div>
+            <section class="body-fat-guide" aria-labelledby="bodyFatGuideHeading">
+              <div class="compact-guide-heading">
+                <h3 id="bodyFatGuideHeading">体脂肪率設定ガイド</h3>
+                <span>年齢・性別に応じて自動選択</span>
+              </div>
+              <div class="guide-age-band">
+                <span>参照年齢階級</span>
+                <strong id="bodyFatGuideAgeBand">登録データを確認中</strong>
+              </div>
+              <p id="bodyFatGuideSummary" class="body-fat-current-summary"></p>
+              <div id="bodyFatGuideBadges" class="guide-badges"></div>
+              <div id="bodyFatGuideTable" hidden></div>
+              <p id="bodyFatGuideNote" hidden></p>
+            </section>
+          </section>
+
+          <aside class="privacy-notice" aria-labelledby="privacyNoticeHeading">
+            <h3 id="privacyNoticeHeading">個人情報とローカル処理について</h3>
+            <p>解析・音声生成・保存は、このPC上のローカルサービスだけで実行されます。入力画像、プロファイル、読み上げテキスト、生成音声を外部サービスへ送信しません。</p>
+            <p>実在人物の画像は、本人の同意または適法な利用権限がある場合に限って使用してください。</p>
+          </aside>
+
+          <div class="landmark-internals" hidden>
+            <h3>ランドマーク</h3>
+            <div class="segmented">
+              <button id="bodyModeBtn" class="active">全身</button>
+              <button id="faceModeBtn">頭頚部</button>
+            </div>
+            <label>
+              配置点
+              <select id="landmarkSelect"></select>
+            </label>
+            <label>
+              側面配置点
+              <select id="profileLandmarkSelect"></select>
+            </label>
+            <label>
+              側面の向き
+              <select id="profileDirectionInput">
+                <option value="right">右向き</option>
+                <option value="left">左向き</option>
+              </select>
+            </label>
+            <p class="note">点を直接ドラッグできます。空いている場所を押すと選択中の点を配置します。</p>
+          </div>
+        </section>
+
+        <section class="pane model-pane" aria-label="画像プレビュー">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">Landmark workspace</span>
+              <h2>参照画像と特徴点</h2>
+            </div>
+            <span>画像上の点を直接ドラッグして調整</span>
+          </div>
+          <div class="preview-layout">
+            <div class="body-preview-row">
+              <div class="preview-card">
+                <div class="preview-card-head">
+                  <h3>&#20840;&#36523;&#27491;&#38754;</h3>
+                  <div class="layer-toggle" aria-label="全身正面レイヤー">
+                    <label><input id="bodyShowLandmarks" type="checkbox" checked /> 基本参照点群</label>
+                  </div>
+                </div>
+                <div class="canvas-stack">
+                  <canvas id="bodyImageCanvas" width="720" height="560"></canvas>
+                  <canvas id="bodyModelCanvas" width="720" height="560"></canvas>
+                </div>
+              </div>
+            </div>
+            <div class="head-preview-grid">
+              <div class="preview-card">
+                <div class="preview-card-head">
+                  <h3>&#38957;&#38938;&#37096;&#27491;&#38754;</h3>
+                  <div class="layer-toggle" aria-label="頭頚部正面レイヤー">
+                    <label><input id="faceShowLandmarks" type="checkbox" checked /> 基本参照点群</label>
+                  </div>
+                </div>
+                <div class="canvas-stack">
+                  <canvas id="faceImageCanvas" width="720" height="560"></canvas>
+                  <canvas id="faceModelCanvas" width="720" height="560"></canvas>
+                </div>
+              </div>
+              <div class="preview-card">
+                <div class="preview-card-head">
+                  <h3>&#38957;&#38938;&#37096;&#20596;&#38754; / 2.5D&#22768;&#36947;</h3>
+                  <div class="layer-toggle" aria-label="頭頚部側面レイヤー">
+                    <label><input id="profileShowBaseLandmarks" type="checkbox" checked /> 基本参照点群</label>
+                    <label><input id="profileShowArticulationLandmarks" type="checkbox" /> 構音空間参照点群</label>
+                    <label><input id="profileShowVocalTract" type="checkbox" /> 2.5D声道</label>
+                  </div>
+                </div>
+                <div class="canvas-stack profile-canvas-stack">
+                  <canvas id="profileImageCanvas" width="720" height="560"></canvas>
+                  <canvas id="vocalTractCanvas" width="720" height="560"></canvas>
+                </div>
+              </div>
+            </div>
+          </div>
+          <aside id="landmarkHintPanel" class="landmark-hint" aria-live="polite">
+            <strong id="landmarkHintTitle">ランドマーク定義</strong>
+            <span id="landmarkHintDefinition">点をつかむか、カーソルを重ねると定義を表示します。</span>
+            <span id="landmarkHintRole">全身・頭頚部・側面の点名は解剖学的表現へ統一しています。</span>
+          </aside>
+          <div class="stage-footer-actions">
+            <button class="primary" type="button" data-next-tab="physicalModelTab">物理モデルへ進む</button>
+          </div>
+        </section>
+      </section>
+
+      <section id="detailTab" class="tab-panel" aria-label="詳細設定" hidden>
+        <section class="pane analysis-pane detail-full" aria-label="推定概要">
+          <div class="pane-head">
+            <h2>推定概要</h2>
+            <div class="detail-recalculation-controls">
+              <label class="inline-range-control">
+                画像推定の寄与
+                <input id="globalImageWeight" type="range" min="0" max="1" step="0.01" value="0.7" />
+              </label>
+              <output id="globalImageWeightValue" for="globalImageWeight">0.70</output>
+              <button id="recalculateBtn" class="primary" type="button">再計算</button>
+              <span id="detailRecalculationStatus" class="status-line" aria-live="polite">反映済み（寄与 0.70）</span>
+            </div>
+          </div>
+          <section class="calibration-section" aria-labelledby="calibrationHeading">
+            <div class="pane-head">
+              <h3 id="calibrationHeading">画像スケール基準</h3>
+              <span>身長 B1 → 全頭高 A36 → 頭頚部正面・側面</span>
+            </div>
+            <div id="calibrationSummary" class="calibration-summary"></div>
+          </section>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>項目</th>
+                  <th>現在値</th>
+                  <th>統計中央値</th>
+                  <th>z</th>
+                  <th>画像比率</th>
+                  <th>根拠</th>
+                </tr>
+              </thead>
+              <tbody id="featureTable"></tbody>
+            </table>
+          </div>
+          <section class="landmark-reference" aria-labelledby="landmarkReferenceHeading">
+            <div class="pane-head">
+              <h3 id="landmarkReferenceHeading">解剖学的計測点の相互参照</h3>
+              <span>正面・側面・全身画像で同一概念の点を対応づけます</span>
+            </div>
+            <div class="table-wrap landmark-reference-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>統一名称</th>
+                    <th>全身正面</th>
+                    <th>頭頚部正面</th>
+                    <th>頭頚部側面</th>
+                    <th>定義・用途</th>
+                  </tr>
+                </thead>
+                <tbody id="landmarkReferenceTable"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <section class="pane detail-full">
+          <div class="pane-head">
+            <h2>声道プロファイル</h2>
+            <span>安静・無発声時を基準とする物理形状</span>
+          </div>
+          <div class="slider-list compact-list" id="vocalTractProfileSliders"></div>
+          <section class="tract-analysis">
+            <div class="pane-head">
+              <h3>声道断面積関数 A(x)</h3>
+              <span>側面径・正面幅・断面形状から導く合成2.5Dテンプレート</span>
+            </div>
+            <div class="tract-edit-toolbar">
+              <div class="tract-edit-mode" role="group" aria-label="声道グラフ編集対象">
+                <button id="editAreaModeBtn" class="active" type="button" aria-pressed="true">断面積 A(x)</button>
+                <button id="editWidthModeBtn" type="button" aria-pressed="false">横幅 W(x)</button>
+              </div>
+              <span id="tractEditStatus">選択中の母音のA(x)補正点を上下にドラッグできます。</span>
+              <div class="tract-nudge-controls" aria-label="選択点の微調整">
+                <button id="nudgeTractDownBtn" type="button" title="選択点を0.01下げる">−</button>
+                <output id="tractSelectedPointValue">点を選択</output>
+                <button id="nudgeTractUpBtn" type="button" title="選択点を0.01上げる">＋</button>
+              </div>
+              <button id="resetAreaTuningBtn" type="button">選択母音をリセット</button>
+            </div>
+            <div class="tract-visual-grid">
+              <canvas id="tractProfileCanvas" width="760" height="260" tabindex="0" aria-label="母音別の断面積・横幅編集グラフ"></canvas>
+              <canvas id="tractCrossSectionCanvas" width="760" height="260" aria-label="選択母音の2.5D断面プレビュー"></canvas>
+            </div>
+            <div id="tractRegionSummary" class="tract-region-summary"></div>
+            <section class="auditory-calibration" aria-labelledby="auditoryCalibrationHeading">
+              <div class="subsection-heading">
+                <h3 id="auditoryCalibrationHeading">聴覚校正</h3>
+                <span id="auditoryEvaluationVowel">/a/ の評価</span>
+              </div>
+              <div class="auditory-calibration-actions">
+                <button id="playUntunedVowelBtn" type="button">推定原形を再生</button>
+                <button id="playTunedVowelBtn" class="primary" type="button">調整後を再生</button>
+              </div>
+              <div class="auditory-rating-grid">
+                <label>
+                  音素判別性
+                  <input id="phonemeClarityInput" type="range" min="1" max="5" step="1" value="3" />
+                  <output id="phonemeClarityValue">3 / 5</output>
+                </label>
+                <label>
+                  目標母音との一致
+                  <input id="targetMatchInput" type="range" min="1" max="5" step="1" value="3" />
+                  <output id="targetMatchValue">3 / 5</output>
+                </label>
+                <label class="auditory-note-field">
+                  試聴メモ
+                  <textarea id="auditoryNoteInput" rows="2" maxlength="400" placeholder="例: /i/ の低域が強い"></textarea>
+                </label>
+                <button id="recordAuditoryEvaluationBtn" type="button">評価を記録</button>
+              </div>
+              <div id="auditoryEvaluationHistory" class="auditory-evaluation-history"></div>
+            </section>
+            <section class="nasal-calibration" aria-labelledby="nasalCalibrationHeading">
+              <div class="subsection-heading nasal-heading">
+                <div>
+                  <h3 id="nasalCalibrationHeading">鼻音校正</h3>
+                  <span id="nasalCalibrationStatus">/ma/ · 両唇閉鎖</span>
+                </div>
+                <label>
+                  評価音節
+                  <select id="nasalTokenSelect">
+                    <optgroup label="両唇鼻音 /m/">
+                      <option value="ma" selected>/ma/</option>
+                      <option value="mi">/mi/</option>
+                      <option value="mu">/mu/</option>
+                      <option value="me">/me/</option>
+                      <option value="mo">/mo/</option>
+                    </optgroup>
+                    <optgroup label="歯茎鼻音 /n/">
+                      <option value="na">/na/</option>
+                      <option value="ni">/ni/</option>
+                      <option value="nu">/nu/</option>
+                      <option value="ne">/ne/</option>
+                      <option value="no">/no/</option>
+                    </optgroup>
+                    <optgroup label="撥音 /N/">
+                      <option value="n">/N/</option>
+                    </optgroup>
+                  </select>
+                </label>
+              </div>
+              <div class="nasal-visual-grid">
+                <canvas id="nasalProfileCanvas" width="760" height="260" tabindex="0" aria-label="鼻音の口腔閉鎖位置・残存面積編集グラフ"></canvas>
+                <div class="nasal-parameter-summary" id="nasalParameterSummary"></div>
+              </div>
+              <div class="nasal-control-grid">
+                <label>
+                  閉鎖位置 x/L
+                  <input id="nasalClosurePositionInput" type="range" min="0.42" max="0.99" step="0.005" />
+                  <output id="nasalClosurePositionValue"></output>
+                </label>
+                <label>
+                  閉鎖残存面積 cm²
+                  <input id="nasalClosureAreaInput" type="range" min="0.006" max="0.35" step="0.001" />
+                  <output id="nasalClosureAreaValue"></output>
+                </label>
+                <label>
+                  閉鎖幅 x/L
+                  <input id="nasalClosureWidthInput" type="range" min="0.02" max="0.16" step="0.005" />
+                  <output id="nasalClosureWidthValue"></output>
+                </label>
+                <label>
+                  鼻咽腔開放
+                  <input id="nasalVpOpeningInput" type="range" min="0.2" max="1" step="0.01" />
+                  <output id="nasalVpOpeningValue"></output>
+                </label>
+                <label>
+                  <span id="nasalPathGainLabel">鼻腔経路寄与</span>
+                  <input id="nasalPathGainInput" type="range" min="0.35" max="1.4" step="0.01" />
+                  <output id="nasalPathGainValue"></output>
+                </label>
+                <label>
+                  鼻腔枝減衰
+                  <input id="nasalDampingInput" type="range" min="0.3" max="1.4" step="0.01" />
+                  <output id="nasalDampingValue"></output>
+                </label>
+                <label>
+                  口腔開放／終端アンカー ms
+                  <input id="nasalDurationInput" type="range" min="45" max="240" step="1" />
+                  <output id="nasalDurationValue"></output>
+                </label>
+                <label>
+                  先行共調音 ms
+                  <input id="nasalCoarticulationLeadInput" type="range" min="0" max="60" step="1" />
+                  <output id="nasalCoarticulationLeadValue"></output>
+                </label>
+                <label>
+                  母音到達まで ms
+                  <input id="nasalTransitionInput" type="range" min="15" max="130" step="1" />
+                  <output id="nasalTransitionValue"></output>
+                </label>
+                <label>
+                  立上りフェード ms
+                  <input id="nasalAttackFadeInput" type="range" min="0" max="30" step="1" />
+                  <output id="nasalAttackFadeValue"></output>
+                </label>
+              </div>
+              <div class="nasal-action-row">
+                <button id="playUntunedNasalBtn" type="button">推定原形を再生</button>
+                <button id="playTunedNasalBtn" class="primary" type="button">調整後を再生</button>
+                <button id="resetNasalTuningBtn" type="button">選択鼻音をリセット</button>
+                <button id="compareNasalPairBtn" type="button">m/n 基準比較</button>
+                <button id="exportNasalPairBtn" type="button" disabled>比較WAV・条件を保存</button>
+              </div>
+              <p id="nasalPairStatus" role="status" aria-live="polite"></p>
+              <div id="nasalStageDiagnostics" class="nasal-stage-diagnostics"></div>
+              <div class="auditory-rating-grid nasal-rating-grid">
+                <label>
+                  鼻音判別性
+                  <input id="nasalClarityInput" type="range" min="1" max="5" step="1" value="3" />
+                  <output id="nasalClarityValue">3 / 5</output>
+                </label>
+                <label>
+                  母音接続・終端
+                  <input id="nasalTransitionRatingInput" type="range" min="1" max="5" step="1" value="3" />
+                  <output id="nasalTransitionRatingValue">3 / 5</output>
+                </label>
+                <label class="auditory-note-field">
+                  試聴メモ
+                  <textarea id="nasalNoteInput" rows="2" maxlength="400" placeholder="例: /m/ の鼻腔音が弱い"></textarea>
+                </label>
+                <button id="recordNasalEvaluationBtn" type="button">評価を記録</button>
+              </div>
+              <div id="nasalEvaluationHistory" class="auditory-evaluation-history"></div>
+            </section>
+          </section>
+        </section>
+
+        <section class="pane detail-full">
+          <div class="pane-head">
+            <h2>生理学的プロファイル</h2>
+            <span>基準物理量と推定された機能量</span>
+          </div>
+          <div class="domain-grid">
+            <section class="domain-section">
+              <h3>声門</h3>
+              <div class="slider-list compact-list" id="glottalPhysiologySliders"></div>
+            </section>
+            <section class="domain-section">
+              <h3>体幹・呼吸</h3>
+              <div class="slider-list compact-list" id="trunkPhysiologySliders"></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="pane detail-full">
+          <div class="pane-head">
+            <h2>運動範囲</h2>
+            <span>基準状態から発話運動によって取り得る PerformanceControlRange</span>
+          </div>
+          <div class="domain-grid performance-domain-grid">
+            <section class="domain-section">
+              <h3>声門</h3>
+              <div class="performance-range-list" id="glottalPerformanceRanges"></div>
+            </section>
+            <section class="domain-section">
+              <h3>声道</h3>
+              <div class="performance-range-list" id="vocalTractPerformanceRanges"></div>
+            </section>
+            <section class="domain-section">
+              <h3>体幹</h3>
+              <div class="performance-range-list" id="trunkPerformanceRanges"></div>
+            </section>
+          </div>
+        </section>
+
+        <section class="pane detail-full">
+          <details class="advanced-settings">
+            <summary>2.5D音響管・出力詳細</summary>
+            <div class="audio-actions preview-export-actions">
+              <button id="saveWavBtn" type="button">WAV保存</button>
+              <button id="saveJsonBtn" type="button">JSON保存</button>
+            </div>
+            <div class="slider-list compact-list" id="advancedAcousticSliders"></div>
+            <pre id="constraintOutput"></pre>
+          </details>
+        </section>
+      </section>
+
+      <section id="physicalModelTab" class="tab-panel physical-model-workspace" aria-label="声道物理モデル" hidden>
+        <div class="workflow-stage-banner detail-full">
+          <span class="stage-number">02</span>
+          <div><strong>声道物理モデル</strong><span>特徴点から導いた形状、断面積、音響応答を確認します。</span></div>
+        </div>
+        <section class="pane physical-model-shape-pane">
+          <div class="pane-head physical-model-heading">
+            <div>
+              <span class="section-kicker">2.5D articulatory geometry</span>
+              <h2>構音空間プレビュー</h2>
+            </div>
+            <div class="physical-model-runtime-controls">
+              <label class="sample-rate-field">
+                サンプルレート
+                <select data-output-sample-rate aria-label="物理合成サンプルレート">
+                  <option value="44100" selected>44.1 kHz</option>
+                  <option value="48000">48 kHz</option>
+                </select>
+              </label>
+              <span id="physicalModelStatus" class="physical-model-status">解析済み形状を表示</span>
+            </div>
+          </div>
+          <div class="physical-layer-toolbar" aria-label="物理モデル表示レイヤー">
+            <label><input id="physicalShowBase" type="checkbox" checked /> 外形・基準点</label>
+            <label><input id="physicalShowArticulation" type="checkbox" checked /> 構音空間</label>
+            <label><input id="physicalShowTube" type="checkbox" checked /> 等価音響管</label>
+            <label><input id="physicalShowSideBranches" type="checkbox" checked /> 側枝ガイド</label>
+          </div>
+          <canvas id="physicalSagittalCanvas" width="900" height="520" aria-label="選択母音に変形した声道正中矢状面と側枝ガイド"></canvas>
+          <div class="physical-metric-strip" aria-label="声道形状の主要値">
+            <div><span>声道長</span><strong id="physicalVtlValue">-</strong></div>
+            <div><span>管内容積</span><strong id="physicalVolumeValue">-</strong></div>
+            <div><span>最小断面積</span><strong id="physicalMinimumAreaValue">-</strong></div>
+          </div>
+        </section>
+
+        <section class="pane physical-articulation-pane">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">Derived target</span>
+              <h2>構音ターゲット</h2>
+            </div>
+            <span>現在の発話運動モデルから導出</span>
+          </div>
+          <div class="physical-vowel-selector" role="group" aria-label="表示する母音">
+            <button type="button" data-physical-vowel="a" aria-pressed="true">/a/</button>
+            <button type="button" data-physical-vowel="i" aria-pressed="false">/i/</button>
+            <button type="button" data-physical-vowel="u" aria-pressed="false">/u/</button>
+            <button type="button" data-physical-vowel="e" aria-pressed="false">/e/</button>
+            <button type="button" data-physical-vowel="o" aria-pressed="false">/o/</button>
+          </div>
+          <div class="physical-target-list">
+            <div class="physical-target-row">
+              <div><span>下顎開口</span><output id="physicalJawTargetValue">-</output></div>
+              <meter id="physicalJawTargetMeter" min="0" max="1" value="0"></meter>
+            </div>
+            <div class="physical-target-row">
+              <div><span>口唇円唇</span><output id="physicalLipRoundingValue">-</output></div>
+              <meter id="physicalLipRoundingMeter" min="0" max="1" value="0"></meter>
+            </div>
+            <div class="physical-target-row">
+              <div><span>口角横展開</span><output id="physicalMouthSpreadValue">-</output></div>
+              <meter id="physicalMouthSpreadMeter" min="0" max="1" value="0"></meter>
+            </div>
+            <div class="physical-target-row">
+              <div><span>舌背形状変形</span><output id="physicalTongueWarpValue">-</output></div>
+              <meter id="physicalTongueWarpMeter" min="0" max="1" value="0"></meter>
+            </div>
+            <div class="physical-target-row">
+              <div><span>発話運動実行</span><output id="physicalGestureExecutionValue">-</output></div>
+              <meter id="physicalGestureExecutionMeter" min="0" max="1.9" value="0"></meter>
+            </div>
+          </div>
+          <dl class="physical-derived-list">
+            <div><dt>声門音源 F0</dt><dd id="physicalF0Value">-</dd></div>
+            <div><dt>Open quotient</dt><dd id="physicalOpenQuotientValue">-</dd></div>
+            <div><dt>Speed quotient</dt><dd id="physicalSpeedQuotientValue">-</dd></div>
+            <div><dt>音素目標</dt><dd id="physicalTargetProfileValue">-</dd></div>
+          </dl>
+          <p class="note">構音ターゲットは母音とPerformanceControlRangeから導く表示値です。断面形状の直接調整は「高度な設定」内のA(x) / W(x)で行います。</p>
+        </section>
+
+        <section class="pane physical-transfer-pane">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">Tube response</span>
+              <h2>伝達特性</h2>
+            </div>
+            <span id="physicalResonanceSummary">共鳴ピークを計算中</span>
+          </div>
+          <canvas id="physicalTransferCanvas" width="620" height="300" aria-label="音響管の推定伝達特性"></canvas>
+          <div class="physical-spectrum-heading">
+            <strong>段階別スペクトル</strong>
+            <span>各曲線を個別に正規化 · 12 kHzまで観測</span>
+          </div>
+          <canvas id="physicalStageSpectrumCanvas" width="900" height="300" aria-label="声門源、声道伝達、放射後音声の段階別スペクトル"></canvas>
+        </section>
+
+        <section class="pane physical-source-pane">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">LF / Reduced two-mass A/B</span>
+              <h2>声門体積速度</h2>
+            </div>
+            <span>選択母音に対する声門源の時間波形</span>
+          </div>
+          <canvas id="physicalGlottalCanvas" width="480" height="300" aria-label="縮約二質点声門モデルの体積速度波形"></canvas>
+        </section>
+
+        <section class="pane physical-cross-section-pane">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">Coronal projection</span>
+              <h2>2.5D断面列</h2>
+            </div>
+            <span>側面高 × 正面幅 × 楕円形状係数</span>
+          </div>
+          <canvas id="physicalCrossSectionCanvas" width="900" height="270" aria-label="選択母音の2.5D声道断面列"></canvas>
+        </section>
+
+        <details id="physicalAdvancedSettings" class="pane physical-advanced-settings">
+          <summary>高度な設定</summary>
+          <div id="physicalAdvancedSettingsMount" class="physical-advanced-settings-content"></div>
+        </details>
+
+        <section class="physical-computation-flow" aria-label="物理モデルの計算経路">
+          <div><strong>外観参照点</strong><span>手動指定</span></div>
+          <span aria-hidden="true">›</span>
+          <div><strong>形態推定</strong><span>寸法・可動域</span></div>
+          <span aria-hidden="true">›</span>
+          <div><strong>構音形状</strong><span>母音目標</span></div>
+          <span aria-hidden="true">›</span>
+          <div><strong>A(x)・側枝</strong><span>2.5D投影</span></div>
+          <span aria-hidden="true">›</span>
+          <div><strong>音響出力</strong><span>音源・損失・放射</span></div>
+        </section>
+      </section>
+
+      <section id="vowelTab" class="tab-panel articulation-workspace" aria-label="母音調整" hidden>
+        <div class="workflow-stage-banner detail-full">
+          <span class="stage-number">03</span>
+          <div><strong>母音プレビュー</strong><span>物理モデル由来の5母音を試聴し、話者設計値を確定します。</span></div>
+          <button class="tab-button" data-tab-target="consonantTab" type="button">鼻音確認</button>
+        </div>
+        <section class="pane detail-full">
+          <div class="pane-head">
+            <h2>母音の発話運動</h2>
+            <span>PerformanceControlRange内で現在の母音目標に使用する運動量</span>
+          </div>
+          <section class="execution-controls-section">
+            <div class="slider-list compact-list" id="vowelExecutionSliders"></div>
+          </section>
+        </section>
+        <section class="pane detail-full vowel-calibration-pane">
+          <div id="vowelCalibrationMount"></div>
+        </section>
+      </section>
+
+      <section id="consonantTab" class="tab-panel articulation-workspace" aria-label="子音調整" hidden>
+        <section class="pane detail-full consonant-calibration-pane">
+          <div class="pane-head">
+            <h2>子音の発話運動</h2>
+            <span>調音位置・閉鎖・側枝結合・音素遷移を種類別に校正</span>
+            <button class="tab-button" data-tab-target="vowelTab" type="button">母音確認へ戻る</button>
+          </div>
+          <section class="execution-controls-section consonant-execution-controls">
+            <div class="slider-list compact-list" id="consonantExecutionSliders"></div>
+          </section>
+          <div id="consonantCalibrationMount"></div>
+        </section>
+      </section>
+
+      <section id="ttsModelTab" class="tab-panel tts-model-workspace" aria-label="TTSモデル" hidden>
+        <section class="pane voice-identity-panel">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">VoiceControlProfile</span>
+              <h2>外見的音声同一性</h2>
+            </div>
+            <button id="resetVoiceControlOverridesBtn" type="button">推定値に戻す</button>
+          </div>
+          <div class="identity-summary-strip" aria-label="中間プロファイル要約">
+            <div><span>基準F0</span><strong id="identityF0Summary">-</strong></div>
+            <div><span>声道長</span><strong id="identityVtlSummary">-</strong></div>
+            <div><span>設計上書き</span><strong id="identityOverrideSummary">0</strong></div>
+          </div>
+          <div id="voiceControlSliders" class="voice-control-list"></div>
+          <p class="note">推定値は外見・物理プロファイルから得た中間表現です。TTSへはモデル固有アダプタで近似的に写像します。</p>
+        </section>
+
+        <section class="pane tts-backend-panel">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">Local inference</span>
+              <h2>audio.cpp</h2>
+            </div>
+            <button id="refreshTtsModelsBtn" type="button">状態更新</button>
+          </div>
+          <div class="backend-status-line">
+            <span id="audioCppStatusDot" class="status-dot" aria-hidden="true"></span>
+            <strong id="audioCppStatus">未接続</strong>
+          </div>
+          <p id="ttsBackendCapabilities" class="backend-capability-line" aria-live="polite"></p>
+          <div class="form-grid tts-model-settings">
+            <label>
+              モデル
+              <select id="ttsModelSelect">
+                <option value="irodori-vdes" selected>Irodori VoiceDesign / Japanese</option>
+              </select>
+            </label>
+            <label>
+              生成デバイス
+              <select id="ttsRuntimeDeviceSelect">
+                <option value="cpu">CPU only</option>
+              </select>
+            </label>
+            <label>
+              VRAM監視上限
+              <input id="ttsRuntimeVramLimit" type="number" min="0" step="256" value="0" />
+              <small>MiB / 0で無制限</small>
+            </label>
+            <label>
+              乱数シード
+              <input id="ttsSeedInput" type="number" min="0" max="2147483647" step="1" value="20260719" />
+            </label>
+            <label>
+              Caption CFG
+              <input id="ttsCaptionGuidanceInput" type="number" min="0.5" max="10" step="0.1" value="2" />
+            </label>
+          </div>
+          <div class="audio-actions runtime-actions">
+            <button id="startAudioCppRuntimeBtn" class="primary" type="button">選択条件でaudio.cppを起動</button>
+            <button id="stopAudioCppRuntimeBtn" type="button">停止</button>
+          </div>
+          <p id="audioCppRuntimeGuide" class="note">
+            モデルは選択条件の確定後に読み込まれます。GPU生成の上限超過時はaudio.cppを停止します。
+          </p>
+          <div class="standard-generation-policy">
+            <strong>標準生成: 20 Step / 1候補</strong>
+            <span>生成後に軽量評価を行い、閾値超過は警告のみ表示します。自動再試行は行いません。</span>
+          </div>
+          <div class="f0-correction-control">
+            <label class="check-line">
+              <input id="ttsF0CorrectionEnabled" type="checkbox" checked />
+              <span>生成後F0を中間プロファイルへ合わせる</span>
+            </label>
+            <label>
+              <span>補正強度</span>
+              <input id="ttsF0CorrectionStrength" type="range" min="0" max="1" step="0.05" value="1" />
+              <output id="ttsF0CorrectionStrengthValue">100%</output>
+            </label>
+            <p id="ttsF0CorrectionGuide" class="note">目標F0は中間プロファイルから取得します。</p>
+          </div>
+          <label class="stacked-field">
+            VoiceDesign caption
+            <textarea id="ttsCaptionInput" rows="6" maxlength="1000"></textarea>
+          </label>
+          <div class="audio-actions">
+            <button id="regenerateTtsCaptionBtn" type="button">設計値から再生成</button>
+          </div>
+          <p class="note">現在の第一候補は日本語のIrodori-TTS-600M-v3-VoiceDesignです。モデルはaudio.cppサーバー側で管理します。</p>
+        </section>
+
+        <section class="pane identity-compiler-panel">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">Compiled voice identity</span>
+              <h2>音声同一性をコンパイル</h2>
+            </div>
+            <button id="refreshVoiceIdentitiesBtn" type="button">状態更新</button>
+          </div>
+          <div class="identity-compiler-toolbar">
+            <label>
+              コンパイル名
+              <input id="voiceIdentityNameInput" type="text" value="voice_profile" maxlength="64" />
+            </label>
+            <label>
+              通常生成で使用
+              <select id="compiledVoiceIdentitySelect">
+                <option value="">未コンパイル（軽量評価のみ）</option>
+              </select>
+            </label>
+            <button id="compileVoiceIdentityBtn" class="primary" type="button">音声同一性をコンパイル</button>
+          </div>
+
+          <div class="identity-component-grid">
+            <section class="identity-component">
+              <div class="identity-component-heading">
+                <span>01</span>
+                <div>
+                  <strong>Speaker</strong>
+                  <p>固定Speaker Embeddingとモデル互換性</p>
+                </div>
+              </div>
+              <label>
+                管理済み話者状態
+                <select id="identitySpeakerSelect">
+                  <option value="">使用しない</option>
+                </select>
+              </label>
+              <label class="file-command">
+                Speakerを登録
+                <input
+                  id="identitySpeakerUpload"
+                  type="file"
+                  accept=".safetensors,.json,application/json"
+                  multiple
+                />
+              </label>
+              <p id="identitySpeakerStatus" class="identity-component-status">未選択</p>
+            </section>
+
+            <section class="identity-component">
+              <div class="identity-component-heading">
+                <span>02</span>
+                <div>
+                  <strong>Style</strong>
+                  <p>現在のVoiceControlProfileを固定スナップショット化</p>
+                </div>
+              </div>
+              <label>
+                Style状態
+                <select id="identityStyleSelect">
+                  <option value="">現在のVoiceControlProfileを新規固定</option>
+                </select>
+              </label>
+              <dl class="identity-compact-values">
+                <div><dt>F0</dt><dd id="identityCompileStyleF0">-</dd></div>
+                <div><dt>声道長</dt><dd id="identityCompileStyleVtl">-</dd></div>
+                <div><dt>Caption CFG</dt><dd id="identityCompileStyleCfg">-</dd></div>
+              </dl>
+              <p id="identityStyleStatus" class="identity-component-status">現在の設計値をコンパイル時に固定します。</p>
+            </section>
+
+            <section class="identity-component">
+              <div class="identity-component-heading">
+                <span>03</span>
+                <div>
+                  <strong>校正音声</strong>
+                  <p>話者距離と音響値のローカル比較基準</p>
+                </div>
+              </div>
+              <div
+                id="identityCalibrationList"
+                class="evaluation-file-list compact identity-calibration-list"
+                role="list"
+                aria-label="校正音声"
+              ></div>
+              <label class="file-command">
+                校正WAVを登録
+                <input id="identityCalibrationUpload" type="file" accept=".wav,audio/wav" multiple />
+              </label>
+              <p id="identityCalibrationStatus" class="identity-component-status">3件以上を推奨。閾値は当面、警告専用です。</p>
+            </section>
+          </div>
+
+          <div class="compiled-identity-status">
+            <div><span>固定Embedding</span><strong id="compiledIdentitySpeakerValue">-</strong></div>
+            <div><span>モデル互換性</span><strong id="compiledIdentityCompatibilityValue">-</strong></div>
+            <div><span>校正数</span><strong id="compiledIdentityCalibrationValue">0</strong></div>
+            <div><span>評価方針</span><strong id="compiledIdentityPolicyValue">警告のみ</strong></div>
+          </div>
+          <p id="voiceIdentityCompileStatus" class="status-line">
+            Speaker、Style、校正音声は別々に保存され、コンパイル済みマニフェストから参照されます。
+          </p>
+        </section>
+
+        <section class="pane speaker-inversion-panel" aria-labelledby="speakerInversionHeading">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">Official Speaker Inversion</span>
+              <h2 id="speakerInversionHeading">学習話者Embedding</h2>
+            </div>
+            <div class="speaker-inversion-environment-actions">
+              <span id="speakerInversionEnvironmentBadge" class="experiment-status-badge">未確認</span>
+              <button id="setupSpeakerInversionBtn" type="button">学習環境を準備</button>
+              <button id="refreshSpeakerInversionBtn" type="button">状態更新</button>
+            </div>
+          </div>
+          <p class="note">
+            公式Irodori-TTS-v4-Smallを固定コミットで使用します。学習音声、書き起こし、EmbeddingはこのPC内にのみ保存されます。
+            Embeddingは声の生体特徴を含むため、本人同意のある音声だけを使用してください。
+          </p>
+
+          <div class="speaker-inversion-dataset-head">
+            <div>
+              <strong>学習音声と書き起こし</strong>
+              <span id="speakerInversionDatasetSummary">0件</span>
+            </div>
+            <label class="file-command">
+              WAVを追加
+              <input id="speakerInversionWavUpload" type="file" accept=".wav,audio/wav" multiple />
+            </label>
+          </div>
+          <div
+            id="speakerInversionSampleList"
+            class="speaker-inversion-sample-list"
+            role="list"
+            aria-label="Speaker Inversion学習音声"
+          ></div>
+
+          <div class="speaker-inversion-training-controls">
+            <label>
+              Embedding名
+              <input id="speakerInversionVoiceName" type="text" value="voice_profile" maxlength="64" />
+            </label>
+            <label>
+              学習GPU
+              <select id="speakerInversionGpuSelect">
+                <option value="0">GPU 0</option>
+              </select>
+            </label>
+            <label>
+              学習VRAM上限
+              <input id="speakerInversionVramLimit" type="number" min="0" step="256" value="0" />
+              <small>MiB / 0で無制限</small>
+            </label>
+            <button id="trainSpeakerInversionBtn" class="primary" type="button">選択音声から学習</button>
+            <button id="cancelSpeakerInversionJobBtn" type="button" disabled>中止</button>
+          </div>
+          <details class="advanced-settings speaker-inversion-advanced">
+            <summary>学習設定</summary>
+            <div class="form-grid speaker-inversion-settings">
+              <label>
+                学習Step
+                <input id="speakerInversionMaxSteps" type="number" min="1" max="100000" step="100" value="3000" />
+              </label>
+              <label>
+                トークン数
+                <input id="speakerInversionTokens" type="number" min="1" max="128" step="1" value="16" />
+              </label>
+              <label>
+                Batch size
+                <input id="speakerInversionBatchSize" type="number" min="1" max="32" step="1" value="1" />
+              </label>
+              <label>
+                勾配蓄積
+                <input id="speakerInversionAccumulation" type="number" min="1" max="64" step="1" value="1" />
+              </label>
+              <label>
+                Learning rate
+                <input id="speakerInversionLearningRate" type="number" min="0.000001" max="1" step="0.001" value="0.01" />
+              </label>
+              <label>
+                Seed
+                <input id="speakerInversionTrainingSeed" type="number" min="0" max="2147483647" step="1" value="0" />
+              </label>
+            </div>
+          </details>
+
+          <div class="speaker-inversion-test">
+            <div class="speaker-inversion-test-head">
+              <strong>学習結果の生成確認</strong>
+              <span>学習時と同じv4-Smallを使用</span>
+            </div>
+            <div class="form-grid speaker-inversion-test-settings">
+              <label>
+                話者Embedding
+                <select id="speakerInversionEmbeddingSelect">
+                  <option value="">未学習</option>
+                </select>
+              </label>
+              <label>
+                生成Step
+                <input id="speakerInversionGenerateSteps" type="number" min="4" max="100" step="1" value="20" />
+              </label>
+              <label>
+                Speaker CFG
+                <input id="speakerInversionSpeakerGuidance" type="number" min="0.5" max="12" step="0.1" value="5" />
+              </label>
+            </div>
+            <label class="stacked-field">
+              読み上げテキスト
+              <textarea id="speakerInversionTestText" rows="3" maxlength="5000">こんにちは。これは学習した話者Embeddingの確認音声です。</textarea>
+            </label>
+            <label class="stacked-field">
+              VoiceDesign caption
+              <textarea id="speakerInversionTestCaption" rows="2" maxlength="2000"></textarea>
+            </label>
+            <div class="audio-actions">
+              <button id="generateSpeakerInversionTestBtn" type="button">学習話者で生成</button>
+            </div>
+            <audio id="speakerInversionTestAudio" controls hidden></audio>
+          </div>
+
+          <div class="speaker-inversion-job-state" aria-live="polite">
+            <progress id="speakerInversionProgress" max="1" value="0"></progress>
+            <p id="speakerInversionStatus" class="status-line">学習環境を確認しています。</p>
+            <details id="speakerInversionLogDetails" class="experiment-output-details" hidden>
+              <summary>実行ログ</summary>
+              <pre id="speakerInversionJobLog"></pre>
+            </details>
+          </div>
+        </section>
+      </section>
+
+      <section id="experimentTab" class="tab-panel experiment-workspace" aria-label="実験" hidden>
+        <section class="pane experiment-panel">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">Local experiment workspace</span>
+              <h2>実験ツール</h2>
+            </div>
+            <button id="refreshExperimentsBtn" type="button">更新</button>
+          </div>
+          <p class="note">
+            すべての処理はこのPC上で実行されます。外部話者認識モデルとモデル自動ダウンロードは、
+            倫理・再現性上の理由からこの画面では使用しません。
+          </p>
+          <div class="experiment-speaker-registration">
+            <div>
+              <strong>管理済み話者状態</strong>
+              <p>
+                `.speaker.safetensors`を登録すると観測疎通と互換性検査で選択できます。
+                対応する`.speaker.json` sidecarがある場合は同時に選択してください。
+              </p>
+            </div>
+            <label class="file-command">
+              話者状態を登録
+              <input
+                id="experimentSpeakerUpload"
+                type="file"
+                accept=".safetensors,.json,application/json"
+                multiple
+              />
+            </label>
+          </div>
+
+          <div id="experimentToolTabs" class="experiment-tool-tabs" role="tablist" aria-label="実験ツール">
+            <button class="experiment-tool-button active" type="button" data-experiment-tool="runtime_observation">観測疎通</button>
+            <button class="experiment-tool-button" type="button" data-experiment-tool="speaker_compatibility">Speaker互換性</button>
+            <button class="experiment-tool-button" type="button" data-experiment-tool="seed_f0">Seed / F0</button>
+            <button class="experiment-tool-button" type="button" data-experiment-tool="step_stability">段階別安定性</button>
+            <button class="experiment-tool-button" type="button" data-experiment-tool="voice_evaluation">音声評価</button>
+            <button class="experiment-tool-button" type="button" data-experiment-tool="runtime_diagnostics">環境診断</button>
+          </div>
+
+          <div class="experiment-config-bands">
+            <form id="runtimeObservationForm" class="experiment-tool-form active" data-experiment-form="runtime_observation">
+              <div class="experiment-form-head">
+                <div>
+                  <h3>生成観測・話者状態疎通</h3>
+                  <p>通常生成と観測付き生成のWAV同一性、話者状態の消費状態を検証します。</p>
+                </div>
+                <button class="primary" type="submit">実行</button>
+              </div>
+              <div class="form-grid experiment-form-grid">
+                <label>
+                  推論ステップ
+                  <input id="experimentObservationSteps" type="number" min="4" max="100" step="1" value="4" />
+                </label>
+                <label>
+                  話者状態
+                  <select id="experimentObservationSpeaker">
+                    <option value="">使用しない</option>
+                  </select>
+                </label>
+              </div>
+            </form>
+
+            <form id="speakerCompatibilityForm" class="experiment-tool-form" data-experiment-form="speaker_compatibility" hidden>
+              <div class="experiment-form-head">
+                <div>
+                  <h3>Speaker Inversion互換性</h3>
+                  <p>ファイル契約、対象モデルとの結合、audio.cppの直接状態入力を検査します。</p>
+                </div>
+                <button class="primary" type="submit">実行</button>
+              </div>
+              <div class="form-grid experiment-form-grid">
+                <label>
+                  管理済み話者状態
+                  <select id="experimentSpeakerEmbeddings" multiple size="4"></select>
+                </label>
+                <label>
+                  トークン数
+                  <input id="experimentSpeakerTokens" type="number" min="1" max="1024" step="1" value="16" />
+                </label>
+                <label>
+                  乱数シード
+                  <input id="experimentSpeakerSeed" type="number" min="0" max="2147483647" step="1" value="0" />
+                </label>
+                <label>
+                  初期標準偏差
+                  <input id="experimentSpeakerInitStd" type="number" min="0.0001" max="1" step="0.001" value="0.02" />
+                </label>
+              </div>
+              <div class="experiment-checks">
+                <label class="check-line">
+                  <input id="experimentCreateFixture" type="checkbox" />
+                  <span>形式検査用の非意味的fixtureを作成</span>
+                </label>
+                <label class="check-line">
+                  <input id="experimentHashModel" type="checkbox" />
+                  <span>モデル重み全体のSHA-256を計算（数GBを読み込むため低速）</span>
+                </label>
+              </div>
+            </form>
+
+            <form id="seedF0Form" class="experiment-tool-form" data-experiment-form="seed_f0" hidden>
+              <div class="experiment-form-head">
+                <div>
+                  <h3>Seed / F0ベンチマーク</h3>
+                  <p>低ステップ候補と最終生成を同一seedで比較します。音声補正は適用しません。</p>
+                </div>
+                <button class="primary" type="submit">実行</button>
+              </div>
+              <div class="experiment-resource-row">
+                <label>
+                  プロファイル
+                  <select id="experimentBenchmarkProfile">
+                    <option value="">既定値を使用</option>
+                  </select>
+                </label>
+                <button id="experimentUseCurrentProfileBtn" type="button">現在のプロファイルを登録</button>
+                <label class="file-command">
+                  ファイルを登録
+                  <input id="experimentProfileUpload" type="file" accept=".json,.zip,application/json,application/zip" />
+                </label>
+              </div>
+              <div class="form-grid experiment-form-grid">
+                <label>
+                  サンプル数
+                  <input id="experimentBenchmarkSamples" type="number" min="2" max="100" step="1" value="10" />
+                </label>
+                <label>
+                  開始seed
+                  <input id="experimentBenchmarkSeed" type="number" min="0" max="2147483647" step="1" value="20260719" />
+                </label>
+                <label>
+                  低ステップ
+                  <input id="experimentBenchmarkLowSteps" type="number" min="4" max="99" step="1" value="4" />
+                </label>
+                <label>
+                  最終ステップ
+                  <input id="experimentBenchmarkFinalSteps" type="number" min="5" max="100" step="1" value="40" />
+                </label>
+                <label>
+                  解析区間 秒
+                  <input id="experimentBenchmarkSeconds" type="number" min="0.2" max="60" step="0.1" value="3" />
+                </label>
+                <label>
+                  目標F0 Hz
+                  <input id="experimentBenchmarkTargetF0" type="number" min="60" max="500" step="0.1" />
+                </label>
+                <label>
+                  Caption CFG
+                  <input id="experimentBenchmarkCfg" type="number" min="0.5" max="10" step="0.1" value="2" />
+                </label>
+                <label>
+                  発話時間倍率
+                  <input id="experimentBenchmarkDuration" type="number" min="0.5" max="2" step="0.05" value="1" />
+                </label>
+              </div>
+              <label class="stacked-field">
+                読み上げテキスト
+                <textarea id="experimentBenchmarkText" rows="3" maxlength="5000">これは短い音声生成の実験です。</textarea>
+              </label>
+              <label class="stacked-field">
+                VoiceDesign caption
+                <textarea id="experimentBenchmarkCaption" rows="3" maxlength="2000"></textarea>
+              </label>
+            </form>
+
+            <form id="stepStabilityForm" class="experiment-tool-form" data-experiment-form="step_stability" hidden>
+              <div class="experiment-form-head">
+                <div>
+                  <h3>4 / 8 / 12 / 16 / 20 Step安定性</h3>
+                  <p>
+                    同一seedの予測音声を各Stepで独立生成し、音響proxyがいつ20 Step結果へ収束するかを調べます。
+                    共通prefixや中間latentの再利用はまだ行いません。
+                  </p>
+                </div>
+                <button class="primary" type="submit">実行</button>
+              </div>
+              <div class="experiment-resource-row">
+                <label>
+                  プロファイル
+                  <select id="experimentStabilityProfile"></select>
+                </label>
+                <button id="experimentStabilityUseCurrentProfileBtn" type="button">現在値を登録</button>
+                <label>
+                  Speaker状態
+                  <select id="experimentStabilitySpeaker"></select>
+                </label>
+              </div>
+              <div class="experiment-field-grid">
+                <label>
+                  Seed数
+                  <input id="experimentStabilitySamples" type="number" min="1" max="10" step="1" value="3" />
+                </label>
+                <label>
+                  開始seed
+                  <input id="experimentStabilitySeed" type="number" min="0" max="2147483647" step="1" value="20260719" />
+                </label>
+                <label>
+                  目標F0 (Hz)
+                  <input id="experimentStabilityTargetF0" type="number" min="60" max="500" step="1" />
+                </label>
+                <label>
+                  Caption CFG
+                  <input id="experimentStabilityCfg" type="number" min="0.5" max="10" step="0.1" value="2" />
+                </label>
+                <label>
+                  発話時間倍率
+                  <input id="experimentStabilityDuration" type="number" min="0.5" max="2" step="0.05" value="1" />
+                </label>
+              </div>
+              <p class="note">
+                既定3 seedでは15回生成します。分岐採用は、12 Step以前の安定と、
+                共通prefix実装後の実測時間が「20 Step単発＋最大1回再試行」未満であることの両方を必要とします。
+              </p>
+              <label class="stacked-field">
+                読み上げテキスト
+                <textarea id="experimentStabilityText" rows="3" maxlength="5000">これは短い音声生成の実験です。</textarea>
+              </label>
+              <label class="stacked-field">
+                VoiceDesign caption
+                <textarea id="experimentStabilityCaption" rows="3" maxlength="2000"></textarea>
+              </label>
+            </form>
+
+            <form id="voiceEvaluationForm" class="experiment-tool-form" data-experiment-form="voice_evaluation" hidden>
+              <div class="experiment-form-head">
+                <div>
+                  <h3>生成音声評価</h3>
+                  <p>F0、波形品質、スペクトル特徴量を評価します。話者同一性の証明や臨床評価ではありません。</p>
+                </div>
+                <button class="primary" type="submit">実行</button>
+              </div>
+              <div class="evaluation-resource-stack">
+                <section class="evaluation-resource-panel evaluation-target-panel">
+                  <div class="evaluation-resource-head">
+                    <div>
+                      <strong>評価対象</strong>
+                      <span>チェックした音声・実験ディレクトリを評価します</span>
+                    </div>
+                    <div class="evaluation-resource-actions">
+                      <button id="experimentRestoreExcludedInputsBtn" type="button" hidden>除外を戻す</button>
+                      <label class="file-command">
+                        評価対象を追加
+                        <input id="experimentWavUpload" type="file" accept=".wav,audio/wav" multiple />
+                      </label>
+                    </div>
+                  </div>
+                  <div id="experimentEvaluationInputs" class="evaluation-file-list" role="list"></div>
+                </section>
+
+                <section class="evaluation-resource-panel evaluation-reference-panel">
+                  <div class="evaluation-resource-head">
+                    <div>
+                      <strong>参照音声</strong>
+                      <span>必要な評価でのみアップロードします</span>
+                    </div>
+                    <label class="file-command">
+                      参照音声を追加
+                      <input id="experimentReferenceWavUpload" type="file" accept=".wav,audio/wav" multiple />
+                    </label>
+                  </div>
+                  <div id="experimentEvaluationReferences" class="evaluation-file-list compact" role="list"></div>
+                  <p class="note">参照音声の一時コピーは、評価ジョブ終了後に削除されます。</p>
+                </section>
+              </div>
+              <div class="form-grid experiment-form-grid evaluation-option-grid">
+                <label>
+                  manifest
+                  <select id="experimentEvaluationManifest">
+                    <option value="">使用しない</option>
+                  </select>
+                </label>
+                <label class="file-command evaluation-manifest-upload">
+                  manifestを登録
+                  <input id="experimentManifestUpload" type="file" accept=".json,application/json" />
+                </label>
+                <label>
+                  目標F0 Hz
+                  <input id="experimentEvaluationTargetF0" type="number" min="60" max="500" step="0.1" />
+                </label>
+              </div>
+            </form>
+
+            <form id="runtimeDiagnosticsForm" class="experiment-tool-form" data-experiment-form="runtime_diagnostics" hidden>
+              <div class="experiment-form-head">
+                <div>
+                  <h3>実行環境診断</h3>
+                  <p>pyworld、Praat-Parselmouthなど、F0解析・補正に必要な依存関係を確認します。</p>
+                </div>
+                <button class="primary" type="submit">診断</button>
+              </div>
+            </form>
+          </div>
+          <p id="experimentWorkspaceStatus" class="status-line">実験ツールを読み込んでいます。</p>
+        </section>
+
+        <section class="pane experiment-jobs-panel">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">Job monitor</span>
+              <h2>実行履歴</h2>
+            </div>
+            <span>同時実行 1件</span>
+          </div>
+          <div class="experiment-monitor-grid">
+            <div class="experiment-job-list-wrap">
+              <table class="experiment-job-table">
+                <thead>
+                  <tr><th>ツール</th><th>状態</th><th>開始</th></tr>
+                </thead>
+                <tbody id="experimentJobRows"></tbody>
+              </table>
+              <p id="experimentJobEmpty" class="note">実行履歴はありません。</p>
+            </div>
+            <div class="experiment-job-detail" aria-live="polite">
+              <div class="experiment-job-detail-head">
+                <div>
+                  <span id="experimentJobStatus" class="experiment-status-badge">未選択</span>
+                  <h3 id="experimentJobTitle">ジョブを選択してください</h3>
+                </div>
+                <button id="cancelExperimentBtn" type="button" disabled>中止</button>
+              </div>
+              <progress id="experimentJobProgress" max="1" value="0"></progress>
+              <p id="experimentJobProgressText" class="note">-</p>
+              <div id="experimentArtifacts" class="experiment-artifacts"></div>
+              <audio id="experimentArtifactAudio" controls hidden></audio>
+              <details class="experiment-output-details" open>
+                <summary>実行ログ</summary>
+                <pre id="experimentJobLog">-</pre>
+              </details>
+              <details id="experimentReportDetails" class="experiment-output-details" hidden>
+                <summary>レポート</summary>
+                <pre id="experimentReportText"></pre>
+              </details>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section id="outputTab" class="tab-panel" aria-label="出力デモ" hidden>
+        <section class="pane tts-demo-panel">
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">TTS demo</span>
+              <h2>出力デモ</h2>
+            </div>
+            <span>選択モデルへ中間プロファイルを適用</span>
+          </div>
+          <label class="stacked-field">
+            読み上げテキスト
+            <textarea id="ttsDemoTextInput" rows="7" maxlength="5000">こんにちは。これはキャラクター音声デザインの確認用サンプルです。</textarea>
+          </label>
+          <div class="form-grid tts-output-runtime-settings">
+            <label>
+              生成デバイス
+              <select id="ttsDemoRuntimeDeviceSelect">
+                <option value="cpu">CPU only</option>
+              </select>
+            </label>
+            <label>
+              VRAM監視上限
+              <input id="ttsDemoRuntimeVramLimit" type="number" min="0" step="256" value="0" />
+              <small>MiB / 0で無制限</small>
+            </label>
+            <label>
+              出力サンプルレート
+              <select data-output-sample-rate aria-label="TTS出力サンプルレート">
+                <option value="44100" selected>44.1 kHz</option>
+                <option value="48000">48 kHz</option>
+              </select>
+              <small>WAV・ローカル保存</small>
+            </label>
+          </div>
+          <div class="tts-request-summary" id="ttsRequestSummary"></div>
+          <div class="audio-actions tts-demo-actions">
+            <button id="generateTtsDemoBtn" class="primary" type="button">音声を生成</button>
+            <button id="downloadTtsDemoBtn" type="button" disabled>WAV保存</button>
+            <button id="exportVoiceControlProfileBtn" type="button">中間プロファイル保存</button>
+          </div>
+          <audio id="ttsDemoAudio" class="tts-demo-audio" controls></audio>
+          <p id="ttsDemoStatus" class="status-line">audio.cppへ接続するとローカルで音声を生成できます。</p>
+          <p class="note">生成音声と再現条件は、ローカルのOutputsディレクトリへ日付別に自動保存されます。</p>
+          <section id="ttsIdentityEvaluation" class="tts-identity-evaluation" aria-live="polite">
+            <div class="tts-identity-evaluation-head">
+              <strong>生成後の軽量評価</strong>
+              <span id="ttsIdentityEvaluationBadge">未評価</span>
+            </div>
+            <div id="ttsIdentityEvaluationValues" class="tts-identity-evaluation-values"></div>
+            <p id="ttsIdentityEvaluationWarning" class="note">
+              20 Step単発生成後に評価します。閾値超過時も自動再試行は行いません。
+            </p>
+          </section>
+        </section>
+
+        <section class="pane output-dataset-panel">
+          <details class="advanced-settings">
+            <summary>物理モデル素材の書き出し※凍結中</summary>
+          <div class="pane-head">
+            <div>
+              <span class="section-kicker">Dataset export</span>
+              <h2>音素・音節素材</h2>
+            </div>
+            <span>物理合成系の評価・学習素材※開発凍結中</span>
+          </div>
+          <div class="output-settings-grid">
+            <label>
+              出力言語
+              <select id="ttsOutputLanguageInput">
+                <option value="ja-JP" selected>日本語</option>
+                <option value="und">未指定</option>
+              </select>
+            </label>
+            <label>
+              音節セット
+              <select id="syllableSetInput">
+                <option value="vowels" selected>母音 /a i u e o/</option>
+                <option value="japanese_core_cv">実験: 日本語コアCV音節</option>
+                <option value="japanese_extended_cv">実験: 日本語拡張CV音節</option>
+              </select>
+            </label>
+            <label>
+              サンプル接頭辞
+              <input id="datasetPrefixInput" type="text" value="voice_profile" maxlength="64" />
+            </label>
+          </div>
+          <div class="audio-actions preview-export-actions">
+            <button id="previewSyllableBtn" type="button">選択音を確認</button>
+            <button id="exportSyllableDatasetBtn" class="primary" type="button">音節セットを書き出し</button>
+          </div>
+          <div class="dataset-preview">
+            <div>
+              <strong>出力予定</strong>
+              <p id="syllableSetSummary" class="note"></p>
+            </div>
+            <div id="syllableTokenList" class="syllable-token-list"></div>
+          </div>
+          <p id="datasetExportStatus" class="status-line">TTSエンジン非依存のWAV + metadata.jsonとして書き出します。</p>
+          </details>
+        </section>
+      </section>
+
+      <section id="seedSearchTab" class="tab-panel public-flow-panel" aria-label="Seed探索" hidden>
+        <section class="pane public-flow-main">
+          <div class="workflow-stage-banner">
+            <span class="stage-number">04</span>
+            <div><span class="section-kicker">Candidate search</span><strong>Seed探索</strong><span>短い校正文から、設計した声に近い候補を比較します。</span></div>
+            <span class="implementation-badge">接続準備中</span>
+          </div>
+          <div class="public-placeholder-notice">
+            <strong>この画面は操作設計用のプレースホルダーです</strong>
+            <span>探索サービスとの接続後も、候補の比較と採否はこの画面内で完結します。</span>
+          </div>
+          <div class="seed-search-layout">
+            <section class="workflow-form-section">
+              <div class="pane-head"><h2>探索条件</h2><span>推定時間は候補数に応じて更新</span></div>
+              <label class="stacked-field">校正テキスト
+                <textarea id="publicSeedText" rows="5">こんにちは。声の高さと響きを確認します。</textarea>
+              </label>
+              <div class="form-grid">
+                <label>候補数<input id="publicSeedCount" type="range" min="3" max="12" value="6" /></label>
+                <label>生成Step<select id="publicSeedSteps"><option>12</option><option selected>20</option></select></label>
+                <label>探索開始Seed<input id="publicSeedStart" type="number" value="20260719" /></label>
+                <label>評価基準<select><option>物理設計値との距離</option><option>F0を優先</option></select></label>
+              </div>
+              <div class="run-summary"><span>予定</span><strong id="publicSeedEstimate">6候補 / 約2分</strong></div>
+              <button id="publicSeedRun" class="primary" type="button">探索を開始</button>
+              <p id="publicSeedStatus" class="status-line">バックエンド接続後に利用できます。</p>
+            </section>
+            <section class="workflow-results-section">
+              <div class="pane-head"><h2>候補比較</h2><span id="publicCandidateCount">採用 0 / 6</span></div>
+              <div id="publicSeedCandidates" class="seed-candidate-list" aria-live="polite"></div>
+            </section>
+          </div>
+          <div class="stage-footer-actions">
+            <button type="button" data-next-tab="vowelTab">母音確認へ戻る</button>
+            <button class="primary" type="button" data-next-tab="speakerTrainingTab">採用候補を学習へ送る</button>
+          </div>
+        </section>
+      </section>
+
+      <section id="speakerTrainingTab" class="tab-panel public-flow-panel" aria-label="話者学習" hidden>
+        <section class="pane public-flow-main">
+          <div class="workflow-stage-banner">
+            <span class="stage-number">05</span>
+            <div><span class="section-kicker">Speaker inversion</span><strong>話者学習</strong><span>採用した候補だけを学習素材として固定話者へ統合します。</span></div>
+            <span class="implementation-badge">接続準備中</span>
+          </div>
+          <div class="training-layout">
+            <section class="workflow-form-section">
+              <div class="pane-head"><h2>学習素材</h2><span>Seed探索から受け渡し</span></div>
+              <div id="publicTrainingSamples" class="training-sample-list"></div>
+              <button type="button" disabled>音声ファイルを追加</button>
+            </section>
+            <section class="workflow-form-section">
+              <div class="pane-head"><h2>学習設定</h2><span>再現条件として保存</span></div>
+              <div class="form-grid">
+                <label>学習モデル<select disabled><option>モデル接続後に選択</option></select></label>
+                <label>学習デバイス<select disabled><option>自動選択</option></select></label>
+                <label>最大Step<input type="number" value="3000" disabled /></label>
+                <label>Speaker token<input type="number" value="16" disabled /></label>
+              </div>
+              <div class="training-readiness">
+                <span>素材</span><strong id="publicTrainingReadiness">候補を2件以上採用してください</strong>
+              </div>
+              <button class="primary" type="button" disabled>話者を学習</button>
+              <p class="status-line">学習ランタイムは後続実装で接続します。</p>
+            </section>
+          </div>
+          <div class="stage-footer-actions">
+            <button type="button" data-next-tab="seedSearchTab">Seed探索へ戻る</button>
+            <button class="primary" type="button" data-next-tab="finalPreviewTab">最終確認へ進む</button>
+          </div>
+        </section>
+      </section>
+
+      <section id="finalPreviewTab" class="tab-panel public-flow-panel" aria-label="最終確認と登録" hidden>
+        <section class="pane public-flow-main">
+          <div class="workflow-stage-banner">
+            <span class="stage-number">06</span>
+            <div><span class="section-kicker">Review and register</span><strong>最終確認と話者登録</strong><span>任意文で確認し、再現可能なAPI話者として保存します。</span></div>
+            <span class="implementation-badge">接続準備中</span>
+          </div>
+          <div class="final-preview-layout">
+            <section class="workflow-form-section">
+              <div class="pane-head"><h2>最終プレビュー</h2><span>学習話者を使用</span></div>
+              <label class="stacked-field">読み上げテキスト
+                <textarea rows="8">こんにちは。これは登録前の最終確認です。</textarea>
+              </label>
+              <div class="inline-actions"><button class="primary" type="button" disabled>音声を生成</button><span class="status-line">学習話者の接続待ち</span></div>
+              <audio controls></audio>
+            </section>
+            <section class="workflow-form-section registration-section">
+              <div class="pane-head"><h2>話者を登録</h2><span>ローカルAPI用</span></div>
+              <label class="stacked-field">表示名<input id="publicVoiceName" type="text" value="voice_profile" maxlength="80" /></label>
+              <label class="stacked-field">API識別子<input id="publicVoiceId" type="text" value="voice-profile" readonly /></label>
+              <div class="reproducibility-checklist">
+                <span class="check-state ready">物理プロファイル</span>
+                <span class="check-state pending">Seed探索結果</span>
+                <span class="check-state pending">学習成果物</span>
+                <span class="check-state ready">生成条件</span>
+              </div>
+              <button class="primary" type="button" disabled>話者として登録</button>
+              <p class="note">登録後は <code>POST /api/v1/speech</code> からこの識別子を指定します。</p>
+            </section>
+          </div>
+        </section>
+      </section>
+
+      <section id="referenceTab" class="tab-panel" aria-label="参考文献・公開方針" hidden>
+        <section class="pane publication-policy-pane">
+          <h2>公開版の採用基準</h2>
+          <p id="publicationPolicyDisclosure" class="policy-disclosure"></p>
+          <div class="policy-grid">
+            <section>
+              <h3>使用する範囲</h3>
+              <ul id="publicationPolicyScope"></ul>
+            </section>
+            <section>
+              <h3>使用しない範囲</h3>
+              <ul id="publicationPolicyExclusions"></ul>
+            </section>
+          </div>
+        </section>
+
+        <section class="pane references-pane">
+          <div class="pane-head">
+            <h2>引用・参照データ</h2>
+            <span>名称にマウスを重ねるかフォーカスすると利用範囲を表示</span>
+          </div>
+          <div class="table-wrap reference-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>No.</th>
+                  <th>出典</th>
+                  <th>分類</th>
+                </tr>
+              </thead>
+              <tbody id="referenceSourceTable"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <aside id="floatingPreviewDock" class="floating-action-dock" aria-label="音素プレビュー" hidden>
+      <label class="floating-phoneme-select">
+        発音記号
+        <select id="vowelSelect">
+          <option value="a">/a/</option>
+          <option value="i">/i/</option>
+          <option value="u">/u/</option>
+          <option value="e">/e/</option>
+          <option value="o">/o/</option>
+        </select>
+      </label>
+      <button id="playSampleButton" class="primary" type="button">▶ サンプル再生</button>
+    </aside>
+
+    <script src="./reference_data.js"></script>
+    <script src="./local_pdf_growth_priors.js"></script>
+    <script src="./prior_resolver.js"></script>
+    <script src="./project_package.js"></script>
+    <script src="./landmark_schema.js"></script>
+    <script src="./voice_control_profile.js?v=0.2"></script>
+    <script src="./app.js?v=0.2-nasal-acoustics-20261009"></script>
+  </body>
+</html>
