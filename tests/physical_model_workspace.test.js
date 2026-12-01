@@ -3,10 +3,11 @@ const path = require("path");
 
 const root = path.resolve(__dirname, "..");
 const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
-const css = fs.readFileSync(path.join(root, "styles.css"), "utf8");
+const css = fs.readFileSync(path.join(root, "workspace.css"), "utf8");
 const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
+const workspace = fs.readFileSync(path.join(root, "workspace.js"), "utf8");
 
-if (!/data-tab-target="physicalModelTab">声道物理モデル<\/button>/.test(html)) {
+if (!/data-tab-target="physicalModelTab"><span>02<\/span>物理モデル<\/button>/.test(html)) {
   throw new Error("The physical vocal-tract workspace tab is missing");
 }
 
@@ -16,8 +17,8 @@ for (const id of [
   "physicalTransferCanvas",
   "physicalGlottalCanvas",
   "physicalCrossSectionCanvas",
-  "physicalEditAreaModeBtn",
-  "physicalEditWidthModeBtn",
+  "editAreaModeBtn",
+  "editWidthModeBtn",
   "physicalModelStatus",
 ]) {
   if (!new RegExp(`id="${id}"`).test(html)) throw new Error(`Missing physical workspace element: ${id}`);
@@ -49,8 +50,10 @@ if (!/drawTractProfileCanvas\(els\.physicalAreaCanvas, geometry, "physical", fal
   throw new Error("The physical A(x) canvas does not share the existing manual tuning state");
 }
 
-if (!/\["detailTab", "physicalModelTab", "vowelTab", "consonantTab"\]/.test(app)) {
-  throw new Error("The sample preview dock is not available in every acoustic workspace");
+if (!/\["physicalModelTab", "vowelTab", "consonantTab"\]/.test(workspace)
+  || !/class="audition-home"/.test(html)
+  || /class="floating-action-dock"/.test(html)) {
+  throw new Error("The shared audition home is not integrated in the design stages");
 }
 
 if (!/function playActivePhonemePreview\(\)[\s\S]*state\.activeTab === "consonantTab"[\s\S]*playNasalCalibrationVariant\(true\)[\s\S]*playVowel\(\)/.test(app)
@@ -58,10 +61,15 @@ if (!/function playActivePhonemePreview\(\)[\s\S]*state\.activeTab === "consonan
   throw new Error("The shared sample button does not dispatch consonant and vowel previews correctly");
 }
 
-if (!/#physicalModelTab\s*\{[\s\S]*grid-template-columns/.test(css)
-  || !/@media \(max-width: 1100px\)[\s\S]*#physicalModelTab/.test(css)) {
-  throw new Error("The physical workspace lacks desktop or responsive layout rules");
+if (!/\.studio-layout\s*\{[^}]*grid-template-columns/.test(css)
+  || !/@media \(max-width: 900px\)/.test(css)
+  || !/main\.workspace[^}]*overflow: auto/.test(css)) {
+  throw new Error("The three-pane workspace lacks desktop or internal-scroll responsive rules");
 }
+for (const feature of ["captureSource", "withAppliedInputs", "designPoints", "drawReferenceUnderlay", "drawInternalPoints", "decorateRange"]) {
+  if (!workspace.includes(`function ${feature}(`)) throw new Error(`Missing workspace behavior: ${feature}`);
+}
+if (!/APP_VERSION = "0.3"/.test(app)) throw new Error("Application version is not 0.3");
 
 const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
 const duplicates = ids.filter((id, index) => ids.indexOf(id) !== index);

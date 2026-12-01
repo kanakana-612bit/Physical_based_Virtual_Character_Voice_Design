@@ -1,5 +1,31 @@
 # CharacterVoiceDesigner Release Notes
 
+## Ver 0.3 - 2026-12-02
+
+- Reorganized existing controls into a dark, three-pane application shell with
+  Design, Speaker (provisional name), and Experiments/Diagnostics workspaces.
+  Narrow screens switch between panes; page-level scrolling is disabled.
+- Kept image selection and external observation editing in step 1. Step 2 retains
+  a calibrated, opacity-adjustable reference underlay and independently editable
+  internal design points. Reference changes remain pending until explicitly applied
+  or discarded; saving requires resolving pending reference changes.
+- Integrated vowel/nasal audition, regeneration, opt-in automatic regeneration,
+  and stale-state indication in a shared audition home. Automatic regeneration does
+  not automatically play audio. Reference images remain in color; graph palettes
+  are drawn directly for the dark theme without image filters.
+- Retained existing TTS, Speaker Inversion, identity compilation, and diagnostic
+  controls. Seed-candidate generation/transfer, named-speaker API registration,
+  four proposed editors, and history/snapshot comparison remain explicitly pending.
+- Retained numerical synthesis algorithms and serialized profile schemas. Version
+  metadata is 0.3; this is not a new physical solver or an ML runtime upgrade.
+- Fixed profile import treating an unset voice-control override as zero. Estimated
+  F0 and speaking-rate targets now survive save/load without becoming minimum values;
+  explicit numeric zero remains a valid override where its control permits it.
+- Updated the two legacy UI contract tests. Browser tests cover desktop/narrow
+  layouts, reference application, internal edits, shared audition routing, and
+  profile round-trips. GPU learning and full TTS generation require the user's
+  Linux environment; local physical generation is limited to one representative vowel.
+
 ## Nasal Acoustic-Path Parity Fix - 2026-10-09
 
 - Fixed omissions in the nasal path: both `/m/` and the three-channel `/n/`

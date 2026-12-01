@@ -1,5 +1,15 @@
 # Third-Party Software and Model Notices
 
+## Bundled UI icons
+
+The four SVG icons in `assets/icons/` are from Lucide (Play, RefreshCw, Save,
+FolderOpen), with a fixed light stroke for the local dark UI. They are distributed
+under the ISC license. The original package license and notices are preserved in
+[`assets/icons/LICENSE.lucide`](assets/icons/LICENSE.lucide).
+Upstream: https://github.com/lucide-icons/lucide. No CDN is used.
+
+## Downloaded runtimes
+
 CharacterVoiceDesigner does not redistribute the following runtime packages or model weights in this repository. The setup scripts download them into the ignored `runtime/` directory from their upstream distribution sources. Users who redistribute a populated runtime directory must comply with each upstream license and preserve the corresponding license notices.
 
 | Component | Role | License / conditions | Upstream |

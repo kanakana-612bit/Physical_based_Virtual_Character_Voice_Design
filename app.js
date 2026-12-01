@@ -130,7 +130,7 @@ const landmarkSystem = window.CVL_LANDMARKS;
 const voiceControlProfile = window.CVD_PROFILE;
 const labels = landmarkSystem.labels;
 const featureDefs = referenceData.anthropometricFeaturePriors;
-const APP_VERSION = "0.2";
+const APP_VERSION = "0.3";
 const PUBLIC_WORKFLOW_TABS = Object.freeze([
   "setupTab",
   "physicalModelTab",
@@ -717,6 +717,7 @@ function isLandmarkVisible(mode, key) {
   if (mode === "body") return Boolean(els.bodyShowLandmarks?.checked);
   if (mode === "face") return Boolean(els.faceShowLandmarks?.checked);
   if (mode === "profile") {
+    if (window.CVD_WORKSPACE) return !window.CVD_WORKSPACE.isInternalPoint(key) && Boolean(els.profileShowBaseLandmarks?.checked);
     return isProfileArticulationLandmark(key)
       ? Boolean(els.profileShowArticulationLandmarks?.checked)
       : Boolean(els.profileShowBaseLandmarks?.checked);
@@ -846,7 +847,7 @@ function handleFrontPointerUp(event) {
   frontCanvasForMode(mode).releasePointerCapture?.(event.pointerId);
   state.drag = null;
   updateLandmarkHint(key, mode, "selected");
-  analyze();
+  referenceDesignChanged();
   event.preventDefault();
 }
 
@@ -898,7 +899,7 @@ function handleProfilePointerUp(event) {
   els.profileImageCanvas.releasePointerCapture?.(event.pointerId);
   state.profileDrag = null;
   updateLandmarkHint(key, "profile", "selected");
-  analyze();
+  referenceDesignChanged();
   event.preventDefault();
 }
 
@@ -1039,7 +1040,7 @@ function loadImage(file, target, shouldAnalyze = false) {
       state.imageFiles[target] = file;
       URL.revokeObjectURL(url);
       if (shouldAnalyze) analyze();
-      else draw();
+      else referenceDesignChanged();
       resolve(true);
     };
     img.onerror = () => {
@@ -1108,6 +1109,7 @@ function drawLandmarks(ctx, mode = state.mode, dragState = state.drag) {
     if (!point) continue;
     if (!isLandmarkVisible(mode, key)) continue;
     if (dragState?.mode === mode && dragState.key === key) continue;
+    ctx.globalAlpha = dragState ? 0.22 : 1;
     const style = landmarkStyle(mode, key);
     ctx.beginPath();
     ctx.arc(point.x, point.y, 5, 0, Math.PI * 2);
@@ -1127,10 +1129,18 @@ function drawCursorGuide(ctx, mode = state.mode, dragState = state.drag, cursorS
   if (!point) return;
   const visibleTarget = cursorState.target && isLandmarkVisible(mode, cursorState.target) ? cursorState.target : null;
   const targetPoint = visibleTarget ? state.landmarks[mode][visibleTarget] : null;
-  const x = targetPoint?.x ?? point.x;
-  const y = targetPoint?.y ?? point.y;
+  const x = point.x;
+  const y = point.y;
   const active = Boolean(dragState || targetPoint);
   ctx.save();
+  ctx.strokeStyle = "rgba(70,130,180,0.48)";
+  ctx.lineWidth = 0.75;
+  ctx.beginPath();
+  ctx.moveTo(0, y);
+  ctx.lineTo(ctx.canvas.width, y);
+  ctx.moveTo(x, 0);
+  ctx.lineTo(x, ctx.canvas.height);
+  ctx.stroke();
   ctx.lineCap = "square";
   ctx.lineWidth = 1;
   ctx.strokeStyle = active ? "rgba(22, 72, 61, 0.95)" : "rgba(36, 35, 31, 0.78)";
@@ -1161,6 +1171,14 @@ function drawCursorGuide(ctx, mode = state.mode, dragState = state.drag, cursorS
     ctx.lineTo(x, y + 3);
   }
   ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x, y, 15, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = "#167785";
+  ctx.beginPath();
+  ctx.arc(x, y, 1, 0, Math.PI * 2);
+  ctx.fill();
 
   if (visibleTarget) {
     drawCursorHud(ctx, visibleTarget);
@@ -1355,7 +1373,7 @@ function profileFallbackPoints() {
 
 function resolvedProfilePoints() {
   const fallback = profileFallbackPoints();
-  const actual = state.landmarks.profile;
+  const actual = window.CVD_WORKSPACE?.designPoints() ?? state.landmarks.profile;
   const direction = resolveProfileDirection(actual);
   if (direction === "right") return { ...fallback, ...nonNullEntries(actual) };
   const mirrored = Object.fromEntries(Object.entries(fallback).map(([key, point]) => [key, { x: els.profileImageCanvas.width - point.x, y: point.y }]));
@@ -1367,14 +1385,15 @@ function nonNullEntries(object) {
 }
 
 function resolveProfileDirection(points = state.landmarks.profile) {
-  const selected = els.profileDirectionInput?.value ?? "auto";
+  const selected = window.CVD_WORKSPACE?.designDirection() ?? els.profileDirectionInput?.value ?? "auto";
   if (selected === "left" || selected === "right") return selected;
   if (points.profile_nose_tip && points.profile_occiput) return points.profile_nose_tip.x >= points.profile_occiput.x ? "right" : "left";
   if (points.profile_lip && points.profile_tragion) return points.profile_lip.x >= points.profile_tragion.x ? "right" : "left";
   return "right";
 }
 
-function buildVocalTractGeometry() {
+function buildVocalTractGeometry(appliedSource = false) {
+  if (!appliedSource && window.CVD_WORKSPACE) return window.CVD_WORKSPACE.withAppliedInputs(() => buildVocalTractGeometry(true));
   const points = resolvedProfilePoints();
   const direction = resolveProfileDirection(points);
   const sign = direction === "right" ? 1 : -1;
@@ -1893,7 +1912,7 @@ function drawTractProfileCanvas(canvas, geometry, surface = "detail", shouldRend
   const width = canvas.width;
   const height = canvas.height;
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = "#191c22";
   ctx.fillRect(0, 0, width, height);
   if (!geometry?.sections?.length) return;
   const plot = { left: 46, right: width - 18, top: 30, bottom: height - 40 };
@@ -1920,43 +1939,43 @@ function drawTractProfileCanvas(canvas, geometry, surface = "detail", shouldRend
   for (const region of tractRegions) {
     ctx.fillStyle = region.color;
     ctx.fillRect(xAt(region.start), plot.top, xAt(Math.min(1, region.end)) - xAt(region.start), plot.bottom - plot.top);
-    ctx.fillStyle = "#4b535a";
+    ctx.fillStyle = "#bdc8d4";
     ctx.font = "11px Segoe UI";
     ctx.textAlign = "center";
     ctx.fillText(region.label, (xAt(region.start) + xAt(Math.min(1, region.end))) / 2, 19);
   }
-  ctx.strokeStyle = "#c2c8cd";
+  ctx.strokeStyle = "#3b4452";
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(plot.left, plot.top);
   ctx.lineTo(plot.left, plot.bottom);
   ctx.lineTo(plot.right, plot.bottom);
   ctx.stroke();
-  ctx.fillStyle = "#626970";
+  ctx.fillStyle = "#a5afbd";
   ctx.textAlign = "right";
   for (let tick = 0; tick <= 4; tick++) {
     const value = maxValue * tick / 4;
     const y = yAt(value);
     ctx.fillText(value.toFixed(1), plot.left - 7, y + 4);
-    ctx.strokeStyle = "rgba(184,177,163,0.35)";
+    ctx.strokeStyle = "rgba(107,125,148,0.24)";
     ctx.beginPath();
     ctx.moveTo(plot.left, y);
     ctx.lineTo(plot.right, y);
     ctx.stroke();
   }
   drawProfileLine(ctx, sections, "area_cm2", "rgba(138,84,47,0.32)", xAt, yAt, 1.5);
-  drawProfileLine(ctx, vowelSections, "vowel_area_cm2", "#7552a8", xAt, yAt, 3);
+  drawProfileLine(ctx, vowelSections, "vowel_area_cm2", "#b098e8", xAt, yAt, 3);
   drawProfileLine(ctx, sections, "frontal_width_cm", "rgba(54,100,140,0.30)", xAt, yAt, 1.5);
-  drawProfileLine(ctx, vowelSections, "vowel_width_cm", "#36648c", xAt, yAt, 2.5);
-  drawProfileLine(ctx, sections, "sagittal_diameter_cm", "#167785", xAt, yAt, 2);
+  drawProfileLine(ctx, vowelSections, "vowel_width_cm", "#68a7e3", xAt, yAt, 2.5);
+  drawProfileLine(ctx, sections, "sagittal_diameter_cm", "#65bdbb", xAt, yAt, 2);
   drawAreaTuningHandles(ctx, areaFunction, xAt, yAt);
   ctx.textAlign = "center";
-  ctx.fillStyle = "#626970";
+  ctx.fillStyle = "#a5afbd";
   ctx.fillText(`声門からの距離 0 - ${format(geometry.vocal_tract_length_cm, 1)} cm`, (plot.left + plot.right) / 2, height - 12);
   drawChartLegend(ctx, [
-    ["母音断面積 cm²", "#7552a8"],
-    ["母音横幅 cm", "#36648c"],
-    ["側面径 cm", "#167785"],
+    ["母音断面積 cm²", "#b098e8"],
+    ["母音横幅 cm", "#68a7e3"],
+    ["側面径 cm", "#65bdbb"],
   ], plot.right - 290, plot.top + 12);
   if (shouldRenderSummary) {
     renderTractRegionSummary(geometry.region_summary, geometry.honda_articulatory_space, geometry.side_branch_guides);
@@ -1971,14 +1990,14 @@ function drawAreaTuningHandles(ctx, areaFunction, xAt, yAt) {
   const values = mode === "width"
     ? areaFunction.cross_sections_2_5d.map((section) => section.coronal_width_cm)
     : areaFunction.areas_cm2;
-  const color = mode === "width" ? "#36648c" : "#7552a8";
+  const color = mode === "width" ? "#68a7e3" : "#b098e8";
   ctx.save();
   for (let index = 0; index < points.length; index++) {
     const point = points[index];
     const value = areaAtPositionFromArray(values, point.position);
     const x = xAt(point.position);
     const y = yAt(value);
-    ctx.fillStyle = Math.abs(point.gain - 1) > 0.0001 ? "#b34848" : "#ffffff";
+    ctx.fillStyle = Math.abs(point.gain - 1) > 0.0001 ? "#e48b91" : "#191c22";
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.8;
     ctx.beginPath();
@@ -2024,7 +2043,7 @@ function drawTractCrossSectionProfileCanvas(canvas, geometry, vowel) {
   const width = canvas.width;
   const height = canvas.height;
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#f7f8f9";
+  ctx.fillStyle = "#16191f";
   ctx.fillRect(0, 0, width, height);
   if (!geometry?.sections?.length) return;
   const areaFunction = buildTubeAreaFunction(geometry, vowel, currentOutputSampleRate());
@@ -2033,7 +2052,7 @@ function drawTractCrossSectionProfileCanvas(canvas, geometry, vowel) {
   const maxDimension = Math.max(2.8, ...crossSections.flatMap((section) => [section.sagittal_height_cm, section.coronal_width_cm]));
   const cellWidth = width / positions.length;
   const verticalScale = Math.min((cellWidth - 42) / maxDimension, (height - 86) / maxDimension);
-  ctx.fillStyle = "#24545a";
+  ctx.fillStyle = "#a8d2d9";
   ctx.font = "12px Segoe UI";
   ctx.textAlign = "left";
   ctx.fillText(`/${vowel}/ 2.5D cross-sections`, 14, 20);
@@ -2050,7 +2069,7 @@ function drawTractCrossSectionProfileCanvas(canvas, geometry, vowel) {
     ctx.beginPath();
     ctx.ellipse(cx, cy, radiusX, radiusY, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = "#24545a";
+    ctx.strokeStyle = "#a8d2d9";
     ctx.lineWidth = 1.4;
     ctx.stroke();
     if (section.lateral_channel_area_cm2 > 0.001) {
@@ -2063,7 +2082,7 @@ function drawTractCrossSectionProfileCanvas(canvas, geometry, vowel) {
         ctx.fill();
       }
     }
-    ctx.fillStyle = "#4b535a";
+    ctx.fillStyle = "#bdc8d4";
     ctx.font = "11px Segoe UI";
     ctx.textAlign = "center";
     ctx.fillText(region.label, cx, 42);
@@ -2071,7 +2090,7 @@ function drawTractCrossSectionProfileCanvas(canvas, geometry, vowel) {
     ctx.fillText(`H ${section.sagittal_height_cm.toFixed(2)}  W ${section.coronal_width_cm.toFixed(2)}`, cx, height - 18);
   });
   ctx.textAlign = "left";
-  ctx.fillStyle = "#626970";
+  ctx.fillStyle = "#a5afbd";
   ctx.font = "10px Segoe UI";
   ctx.fillText("幅・高さは水力損失へ反映。紫の側方流路分離は将来の多流路モデル用。", 14, height - 4);
 }
@@ -2097,9 +2116,9 @@ function drawPhysicalSagittalModel(geometry, areaFunction) {
   const width = canvas.width;
   const height = canvas.height;
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#f7f8f9";
+  ctx.fillStyle = "#16191f";
   ctx.fillRect(0, 0, width, height);
-  ctx.strokeStyle = "rgba(184,177,163,0.24)";
+  ctx.strokeStyle = "rgba(107,125,148,0.15)";
   ctx.lineWidth = 1;
   for (let x = 40; x < width; x += 40) {
     ctx.beginPath();
@@ -2123,21 +2142,24 @@ function drawPhysicalSagittalModel(geometry, areaFunction) {
   ctx.translate(offsetX, offsetY);
   ctx.scale(scale, scale);
 
+  window.CVD_WORKSPACE?.drawReferenceUnderlay(ctx, sourceWidth, sourceHeight);
   if (els.physicalShowBase?.checked !== false) drawPhysicalExternalProfile(ctx);
   if (els.physicalShowArticulation?.checked !== false) drawPhysicalArticulationGuides(ctx, geometry);
   if (els.physicalShowSideBranches?.checked !== false) drawPhysicalSideBranchGuides(ctx, geometry);
   if (els.physicalShowTube?.checked !== false) drawPhysicalEquivalentTube(ctx, geometry, areaFunction);
+  window.CVD_WORKSPACE?.drawInternalPoints(ctx);
   ctx.restore();
 
-  ctx.fillStyle = "rgba(255,253,248,0.94)";
+  ctx.fillStyle = "rgba(27,32,40,0.94)";
   roundedRectPath(ctx, 12, 12, 240, 50, 6);
   ctx.fill();
-  ctx.fillStyle = "#24545a";
+  ctx.fillStyle = "#a8d2d9";
   ctx.font = "12px Segoe UI";
   ctx.textAlign = "left";
   ctx.fillText(`/${areaFunction.vowel_shape}/ 等価2.5D声道`, 22, 32);
-  ctx.fillStyle = "#626970";
+  ctx.fillStyle = "#a5afbd";
   ctx.fillText("実線: 母音形状  破線: 安静形態", 22, 50);
+  window.CVD_WORKSPACE?.drawInternalCursor(ctx);
 }
 
 function drawPhysicalExternalProfile(ctx) {
@@ -2156,7 +2178,7 @@ function drawPhysicalExternalProfile(ctx) {
     points.profile_neck_back,
   ].filter(finitePoint);
   if (outline.length > 1) {
-    ctx.strokeStyle = "rgba(78,74,66,0.7)";
+    ctx.strokeStyle = "rgba(170,189,208,0.7)";
     ctx.lineWidth = 2;
     ctx.beginPath();
     outline.forEach((point, index) => index ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y));
@@ -2173,10 +2195,11 @@ function drawPhysicalExternalProfile(ctx) {
   ctx.font = "10px Segoe UI";
   ctx.textAlign = "left";
   for (const key of baseKeys) {
+    if (window.CVD_WORKSPACE?.isInternalPoint(key)) continue;
     const point = points[key];
     if (!finitePoint(point)) continue;
-    ctx.fillStyle = "#ffffff";
-    ctx.strokeStyle = "#167785";
+    ctx.fillStyle = "#191c22";
+    ctx.strokeStyle = "#65bdbb";
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.arc(point.x, point.y, 4.5, 0, Math.PI * 2);
@@ -2263,7 +2286,7 @@ function drawPhysicalEquivalentTube(ctx, geometry, areaFunction) {
     };
   });
 
-  ctx.strokeStyle = "rgba(78,74,66,0.46)";
+  ctx.strokeStyle = "rgba(170,189,208,0.46)";
   ctx.lineWidth = 1.4;
   ctx.setLineDash([5, 5]);
   for (const side of ["upper", "lower"]) {
@@ -2353,14 +2376,14 @@ function drawPhysicalTransferChart(analysis) {
   const height = canvas.height;
   const plot = { left: 48, right: width - 16, top: 18, bottom: height - 38 };
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = "#191c22";
   ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = "#f7f8f9";
+  ctx.fillStyle = "#16191f";
   ctx.fillRect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
-  ctx.strokeStyle = "rgba(184,177,163,0.5)";
+  ctx.strokeStyle = "rgba(107,125,148,0.3)";
   ctx.lineWidth = 1;
   ctx.font = "10px Segoe UI";
-  ctx.fillStyle = "#626970";
+  ctx.fillStyle = "#a5afbd";
   ctx.textAlign = "right";
   for (let level = -60; level <= 0; level += 15) {
     const y = plot.bottom - (level + 60) / 60 * (plot.bottom - plot.top);
@@ -2386,7 +2409,7 @@ function drawPhysicalTransferChart(analysis) {
   ctx.beginPath();
   ctx.rect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
   ctx.clip();
-  ctx.strokeStyle = "#36648c";
+  ctx.strokeStyle = "#68a7e3";
   ctx.lineWidth = 2;
   ctx.beginPath();
   for (let index = 0; index < (analysis?.spectrum?.length ?? 0); index++) {
@@ -2407,7 +2430,7 @@ function drawPhysicalTransferChart(analysis) {
     ctx.moveTo(x, plot.top);
     ctx.lineTo(x, plot.bottom);
     ctx.stroke();
-    ctx.fillStyle = "#21806f";
+    ctx.fillStyle = "#61c4ac";
     ctx.textAlign = "right";
     ctx.fillText(`F${index + 1}`, x - 3, plot.bottom - 6 - (index % 2) * 12);
   });
@@ -2421,7 +2444,7 @@ function drawPhysicalTransferChart(analysis) {
     ctx.moveTo(x, plot.top);
     ctx.lineTo(x, plot.bottom);
     ctx.stroke();
-    ctx.fillStyle = "#b34848";
+    ctx.fillStyle = "#e48b91";
     ctx.textAlign = "left";
     ctx.fillText(`R${index + 1}`, x + 4, plot.top + 12 + (index % 2) * 12);
   });
@@ -2436,14 +2459,14 @@ function drawPhysicalStageSpectrumChart(analysis, observation) {
   const height = canvas.height;
   const plot = { left: 48, right: width - 150, top: 18, bottom: height - 38 };
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = "#191c22";
   ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = "#f7f8f9";
+  ctx.fillStyle = "#16191f";
   ctx.fillRect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
-  ctx.strokeStyle = "rgba(184,177,163,0.5)";
+  ctx.strokeStyle = "rgba(107,125,148,0.3)";
   ctx.lineWidth = 1;
   ctx.font = "10px Segoe UI";
-  ctx.fillStyle = "#626970";
+  ctx.fillStyle = "#a5afbd";
   ctx.textAlign = "right";
   for (let level = -80; level <= 0; level += 20) {
     const y = plot.bottom - (level + 80) / 80 * (plot.bottom - plot.top);
@@ -2469,9 +2492,9 @@ function drawPhysicalStageSpectrumChart(analysis, observation) {
     ? observation.stage_spectra
     : null;
   const curves = [
-    { label: "声門源", color: "#a76b17", spectrum: stageSpectra?.source },
-    { label: "声道伝達", color: "#36648c", spectrum: analysis?.spectrum },
-    { label: "放射後音声", color: "#21806f", spectrum: stageSpectra?.radiated },
+    { label: "声門源", color: "#d5ae60", spectrum: stageSpectra?.source },
+    { label: "声道伝達", color: "#68a7e3", spectrum: analysis?.spectrum },
+    { label: "放射後音声", color: "#61c4ac", spectrum: stageSpectra?.radiated },
   ];
   ctx.save();
   ctx.beginPath();
@@ -2493,7 +2516,7 @@ function drawPhysicalStageSpectrumChart(analysis, observation) {
   ctx.restore();
   drawChartLegend(ctx, curves.map((curve) => [curve.label, curve.color]), plot.right + 18, 42);
   if (!stageSpectra) {
-    ctx.fillStyle = "#626970";
+    ctx.fillStyle = "#a5afbd";
     ctx.font = "11px Segoe UI";
     ctx.textAlign = "left";
     ctx.fillText("試聴後に声門源と", plot.right + 18, 112);
@@ -2510,11 +2533,11 @@ function drawPhysicalGlottalSource() {
   const plot = { left: 42, right: width - 14, top: 18, bottom: height - 38 };
   const params = currentGlottalSourceParams(state.constraints, 1);
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = "#191c22";
   ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = "#f7f8f9";
+  ctx.fillStyle = "#16191f";
   ctx.fillRect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
-  ctx.strokeStyle = "rgba(184,177,163,0.5)";
+  ctx.strokeStyle = "rgba(107,125,148,0.3)";
   ctx.lineWidth = 1;
   for (let tick = 0; tick <= 4; tick++) {
     const y = plot.top + tick / 4 * (plot.bottom - plot.top);
@@ -2523,7 +2546,7 @@ function drawPhysicalGlottalSource() {
     ctx.lineTo(plot.right, y);
     ctx.stroke();
   }
-  ctx.strokeStyle = "#a76b17";
+  ctx.strokeStyle = "#d5ae60";
   ctx.lineWidth = 2.2;
   ctx.beginPath();
   const previewRate = currentOutputSampleRate();
@@ -2560,7 +2583,7 @@ function drawPhysicalGlottalSource() {
     else ctx.lineTo(x, y);
   }
   ctx.stroke();
-  ctx.fillStyle = "#626970";
+  ctx.fillStyle = "#a5afbd";
   ctx.font = "10px Segoe UI";
   ctx.textAlign = "center";
   ctx.fillText(useSelfOscillator ? "縮約二質点モデル · 3周期相当" : "LF型 · 3声門周期", (plot.left + plot.right) / 2, height - 12);
@@ -2667,7 +2690,7 @@ function drawChartLegend(ctx, items, x, y) {
     ctx.moveTo(x, rowY);
     ctx.lineTo(x + 18, rowY);
     ctx.stroke();
-    ctx.fillStyle = "#4b535a";
+    ctx.fillStyle = "#bdc8d4";
     ctx.fillText(label, x + 25, rowY + 4);
   });
 }
@@ -2876,7 +2899,7 @@ function drawNasalProfile() {
   const width = canvas.width;
   const height = canvas.height;
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = "#191c22";
   ctx.fillRect(0, 0, width, height);
   const geometry = state.vocalTractGeometry ?? buildVocalTractGeometry();
   if (!geometry?.sections?.length) return;
@@ -2895,12 +2918,12 @@ function drawNasalProfile() {
   for (const region of tractRegions) {
     ctx.fillStyle = region.color;
     ctx.fillRect(xAt(region.start), plot.top, xAt(Math.min(1, region.end)) - xAt(region.start), plot.bottom - plot.top);
-    ctx.fillStyle = "#4b535a";
+    ctx.fillStyle = "#bdc8d4";
     ctx.font = "11px Segoe UI";
     ctx.textAlign = "center";
     ctx.fillText(region.label, (xAt(region.start) + xAt(Math.min(1, region.end))) / 2, 18);
   }
-  ctx.strokeStyle = "rgba(184,177,163,0.42)";
+  ctx.strokeStyle = "rgba(107,125,148,0.28)";
   ctx.lineWidth = 1;
   for (let tick = 0; tick <= 3; tick++) {
     const value = maxValue * tick / 3;
@@ -2909,7 +2932,7 @@ function drawNasalProfile() {
     ctx.moveTo(plot.left, y);
     ctx.lineTo(plot.right, y);
     ctx.stroke();
-    ctx.fillStyle = "#626970";
+    ctx.fillStyle = "#a5afbd";
     ctx.textAlign = "right";
     ctx.fillText(value.toFixed(1), plot.left - 7, y + 4);
   }
@@ -2918,7 +2941,7 @@ function drawNasalProfile() {
     [key]: area,
   }));
   drawProfileLine(ctx, asSections(baseArea.areas_cm2, "area"), "area", "rgba(138,84,47,0.38)", xAt, yAt, 2);
-  drawProfileLine(ctx, asSections(closure.areas_cm2, "area"), "area", "#36648c", xAt, yAt, 3);
+  drawProfileLine(ctx, asSections(closure.areas_cm2, "area"), "area", "#68a7e3", xAt, yAt, 3);
   const closureX = xAt(tuning.closure_position);
   ctx.strokeStyle = "rgba(185,71,47,0.65)";
   ctx.setLineDash([4, 4]);
@@ -2928,27 +2951,27 @@ function drawNasalProfile() {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  ctx.fillStyle = "#f2f4f5";
+  ctx.fillStyle = "#272d35";
   ctx.fillRect(plot.left, closureBand.top, plot.right - plot.left, closureBand.bottom - closureBand.top);
-  ctx.strokeStyle = "#c2c8cd";
+  ctx.strokeStyle = "#3b4452";
   ctx.strokeRect(plot.left, closureBand.top, plot.right - plot.left, closureBand.bottom - closureBand.top);
   const areaFraction = (tuning.closure_area_cm2 - NASAL_TUNING_FIELDS.closure_area_cm2.min)
     / (NASAL_TUNING_FIELDS.closure_area_cm2.max - NASAL_TUNING_FIELDS.closure_area_cm2.min);
   const handleY = closureBand.bottom - clamp(areaFraction, 0, 1) * (closureBand.bottom - closureBand.top);
-  ctx.fillStyle = "#ffffff";
-  ctx.strokeStyle = "#b34848";
+  ctx.fillStyle = "#191c22";
+  ctx.strokeStyle = "#e48b91";
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.arc(closureX, handleY, 7, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
-  ctx.fillStyle = "#626970";
+  ctx.fillStyle = "#a5afbd";
   ctx.font = "11px Segoe UI";
   ctx.textAlign = "left";
   ctx.fillText("閉鎖位置 x/L・残存面積（拡大）", plot.left + 8, closureBand.top + 13);
   drawChartLegend(ctx, [
     [`/${parsed.vowel}/ 母音A(x)`, "rgba(138,84,47,0.72)"],
-    ["鼻音閉鎖A(x)", "#36648c"],
+    ["鼻音閉鎖A(x)", "#68a7e3"],
   ], plot.right - 250, plot.top + 12);
 }
 
@@ -3025,15 +3048,25 @@ function draw() {
 
   const profileCtx = els.profileImageCanvas.getContext("2d");
   drawImage(profileCtx, state.images.profile, "\u982d\u981a\u90e8\u5074\u9762\u753b\u50cf\u3092\u8aad\u307f\u8fbc\u307f");
-  const liveGeometry = buildVocalTractGeometry();
   const vocalTractCtx = els.vocalTractCanvas.getContext("2d");
-  drawVocalTractOverlay(vocalTractCtx, liveGeometry);
+  vocalTractCtx.clearRect(0, 0, vocalTractCtx.canvas.width, vocalTractCtx.canvas.height);
   drawLandmarks(vocalTractCtx, "profile", state.profileDrag);
   drawCursorGuide(vocalTractCtx, "profile", state.profileDrag, state.profileCursor);
-  drawTractProfile(state.vocalTractGeometry ?? liveGeometry);
-  drawTractCrossSectionProfile(state.vocalTractGeometry ?? liveGeometry);
-  drawNasalProfile();
-  drawPhysicalModelWorkspace(state.vocalTractGeometry ?? liveGeometry);
+  const drawDesign = () => {
+    const geometry = state.vocalTractGeometry ?? buildVocalTractGeometry();
+    drawTractProfile(geometry);
+    drawTractCrossSectionProfile(geometry);
+    drawNasalProfile();
+    drawPhysicalModelWorkspace(geometry);
+  };
+  if (window.CVD_WORKSPACE) window.CVD_WORKSPACE.withAppliedInputs(drawDesign);
+  else drawDesign();
+  window.CVD_WORKSPACE?.render();
+}
+
+function referenceDesignChanged() {
+  if (window.CVD_WORKSPACE) window.CVD_WORKSPACE.referenceChanged();
+  else analyze();
 }
 
 // Legacy extraction helpers are kept for future comparison experiments; the current UI is manual-only.
@@ -3488,7 +3521,8 @@ function applyConstraintOverrides() {
   }
 }
 
-function refreshDerivedConstraintCenters(changedKey = null) {
+function refreshDerivedConstraintCenters(changedKey = null, appliedSource = false) {
+  if (!appliedSource && window.CVD_WORKSPACE) return window.CVD_WORKSPACE.withAppliedInputs(() => refreshDerivedConstraintCenters(changedKey, true));
   const constraints = state.constraints;
   if (!constraints || !Object.keys(constraints).length) return false;
   let changed = false;
@@ -3559,6 +3593,7 @@ function renderImageWeightRecalculationState() {
 }
 
 function analyze() {
+  window.CVD_WORKSPACE?.captureSource();
   const calibration = currentImageCalibration();
   state.calibration = calibration;
   const observations = observationFromLandmarks(calibration);
@@ -4902,6 +4937,7 @@ function renderConstraintSlider(container, control) {
   const bounds = sliderBounds(item, control);
   const row = document.createElement("div");
   row.className = "slider-row";
+  row.dataset.constraintKey = control.key;
   if (control.readOnly) row.classList.add("derived-readonly-row");
   const caption = document.createElement("div");
   caption.className = "slider-caption";
@@ -4960,6 +4996,7 @@ function renderConstraintSlider(container, control) {
     row.classList.toggle("warn-3sd", Math.abs(z) > 3);
     warning.textContent = Math.abs(z) > 2 ? "!" : "";
     updateSliderScale(scale, value, item, bounds, control);
+    window.CVD_WORKSPACE?.decorateRange(row, input, item, bounds);
     if (persistOverride && !control.readOnly) refreshDerivedConstraintCenters(control.key);
     state.vocalTractGeometry = buildVocalTractGeometry();
     renderConstraints();
@@ -5362,7 +5399,8 @@ function renderConstraints() {
   els.constraintOutput.textContent = JSON.stringify(buildExport(), null, 2);
 }
 
-function voiceControlProfileContext() {
+function voiceControlProfileContext(appliedSource = false) {
+  if (!appliedSource && window.CVD_WORKSPACE) return window.CVD_WORKSPACE.withAppliedInputs(() => voiceControlProfileContext(true));
   return {
     app_version: APP_VERSION,
     project_title: els.projectTitleInput?.value?.trim() || "voice_profile",
@@ -6662,7 +6700,8 @@ function recenteredConstraint(item, center) {
   return next;
 }
 
-function buildExport() {
+function buildExport(appliedSource = false) {
+  if (!appliedSource && window.CVD_WORKSPACE) return window.CVD_WORKSPACE.withAppliedInputs(() => buildExport(true));
   return {
     schema_version: "character_voice_designer_0.1",
     app: "CharacterVoiceDesigner",
@@ -7744,6 +7783,7 @@ function installExperimentHandlers() {
 }
 
 function setActiveTab(tabId) {
+  if (window.CVD_WORKSPACE) tabId = window.CVD_WORKSPACE.canonicalTab(tabId);
   state.activeTab = tabId;
   if (PUBLIC_WORKFLOW_TABS.includes(tabId)) publicWorkflowState.visited.add(tabId);
   for (const button of els.tabButtons) {
@@ -7768,12 +7808,12 @@ function setActiveTab(tabId) {
       els.playSampleButton.textContent = isConsonantPreview ? "▶ 選択した子音を再生" : "▶ サンプル再生";
     }
   }
-  if (tabId === "ttsModelTab" || tabId === "outputTab") {
+  if (["ttsModelTab", "outputTab", "seedSearchTab", "speakerTrainingTab", "finalPreviewTab"].includes(tabId)) {
     renderVoiceDesignerControls();
     refreshVoiceIdentities({ silent: true });
     refreshAudioCppModels();
   }
-  if (tabId === "ttsModelTab") {
+  if (tabId === "ttsModelTab" || tabId === "speakerTrainingTab") {
     refreshSpeakerInversionWorkspace({ silent: true });
   }
   if (tabId === "experimentTab") {
@@ -7788,6 +7828,7 @@ function setActiveTab(tabId) {
   } else {
     scheduleExperimentPoll();
   }
+  window.CVD_WORKSPACE?.navigate(tabId);
   draw();
 }
 
@@ -12734,6 +12775,7 @@ async function playVowel() {
 }
 
 async function playActivePhonemePreview() {
+  if (window.CVD_WORKSPACE) return window.CVD_WORKSPACE.play();
   if (state.activeTab === "consonantTab") {
     await playNasalCalibrationVariant(true);
     return;
@@ -12820,14 +12862,16 @@ async function playAudioSamples(samples, sampleRate) {
 async function playVowelCalibrationVariant(manualTuning) {
   if (!Object.keys(state.constraints).length) analyze();
   const vowel = selectedVowel();
-  const audio = synthesizeVowel(vowel, { manualTuning });
+  const render = () => synthesizeVowel(vowel, { manualTuning });
+  const audio = window.CVD_WORKSPACE ? window.CVD_WORKSPACE.withAppliedInputs(render) : render();
   await playAudioSamples(audio.samples, audio.sampleRate);
 }
 
 async function playNasalCalibrationVariant(manualTuning) {
   if (!Object.keys(state.constraints).length) analyze();
   const token = selectedNasalToken();
-  const audio = synthesizeSyllable(token, { manualTuning });
+  const render = () => synthesizeSyllable(token, { manualTuning });
+  const audio = window.CVD_WORKSPACE ? window.CVD_WORKSPACE.withAppliedInputs(render) : render();
   state.nasalPreviewDiagnostics = {
     ...(state.nasalPreviewDiagnostics ?? {}),
     [token]: {
@@ -14650,12 +14694,14 @@ function download(name, blob) {
 }
 
 function saveJson() {
+  if (window.CVD_WORKSPACE?.hasPendingReference()) { setExtractionStatus("参照変更を再適用または取消してから保存してください。"); return; }
   if (!Object.keys(state.constraints).length) analyze();
   const blob = new Blob([JSON.stringify(buildExport(), null, 2)], { type: "application/json" });
   download(`${localDateStamp()}-${safeFilePart(els.projectTitleInput.value)}-profile.json`, blob);
 }
 
 async function saveProject() {
+  if (window.CVD_WORKSPACE?.hasPendingReference()) throw new Error("参照変更を再適用または取消してから保存してください。");
   if (!Object.keys(state.constraints).length) analyze();
   const title = els.projectTitleInput.value.trim() || "voice_profile";
   const imageEntries = [];
@@ -14736,10 +14782,12 @@ function normalizeLoadedVocalTractGeometry(savedGeometry) {
 }
 
 function applyProfile(data) {
+  window.CVD_WORKSPACE?.resetSource();
   if (data.project?.title) els.projectTitleInput.value = data.project.title;
   const savedVoiceOverrides = {};
   for (const [key, item] of Object.entries(data.voice_control_profile?.evidence ?? {})) {
-    if (Number.isFinite(Number(item?.design_override))) savedVoiceOverrides[key] = Number(item.design_override);
+    // Null means no override, not a zero-valued voice control.
+    savedVoiceOverrides[key] = item?.design_override;
   }
   state.voiceControlOverrides = voiceControlProfile?.normalizeOverrides(savedVoiceOverrides) ?? {};
   const savedTtsConfiguration = data.tts_configuration ?? {};
@@ -14964,7 +15012,7 @@ function renderPublicWorkflowCandidates() {
       <span class="candidate-copy"><strong>Seed ${seed}</strong><small>未生成 / 評価値は生成後に表示</small></span>
       <span class="candidate-actions">
         <button type="button" disabled aria-label="Seed ${seed}を再生" title="生成後に再生">▶</button>
-        <button type="button" data-select-seed="${seed}" aria-pressed="${selected}">${selected ? "採用済み" : "採用"}</button>
+        <button type="button" data-select-seed="${seed}" aria-pressed="${selected}" disabled title="候補生成未接続">採用</button>
       </span>`;
     container.append(row);
   });
@@ -15002,7 +15050,7 @@ function renderPublicTrainingSamples() {
 function updatePublicSeedEstimate() {
   const count = publicSeedValues().length;
   const estimate = document.getElementById("publicSeedEstimate");
-  if (estimate) estimate.textContent = `${count}候補 / 推定 ${Math.max(1, Math.ceil(count / 3))}～${Math.max(2, Math.ceil(count / 2))}分`;
+  if (estimate) estimate.textContent = `${count}候補 / 生成時間未測定`;
   renderPublicWorkflowCandidates();
 }
 
@@ -15111,11 +15159,11 @@ function init() {
   els.nasalProfileCanvas?.addEventListener("pointerleave", handleNasalProfilePointerUp);
   els.nasalProfileCanvas?.addEventListener("keydown", handleNasalProfileKeyDown);
   for (const el of [els.ageInput, els.sexInput, els.heightInput, els.weightInput, els.bodyFatInput, els.primaryLanguageInput, els.phoneticTargetProfileInput, els.populationInput, els.referenceImageStyleInput, els.dataSourceInput].filter(Boolean)) {
-    el.addEventListener("input", analyze);
+    el.addEventListener("input", referenceDesignChanged);
   }
   els.globalImageWeight?.addEventListener("input", renderImageWeightRecalculationState);
   els.projectTitleInput.addEventListener("input", renderConstraints);
-  els.profileDirectionInput.addEventListener("input", analyze);
+  els.profileDirectionInput.addEventListener("input", referenceDesignChanged);
   for (const toggle of [
     els.bodyShowLandmarks,
     els.faceShowLandmarks,

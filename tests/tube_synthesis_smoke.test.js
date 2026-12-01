@@ -4,13 +4,16 @@ const path = require("path");
 const projectRoot = path.resolve(__dirname, "..");
 const indexHtml = fs.readFileSync(path.join(projectRoot, "index.html"), "utf8");
 const styleSheet = fs.readFileSync(path.join(projectRoot, "styles.css"), "utf8");
+const workspaceStyle = fs.readFileSync(path.join(projectRoot, "workspace.css"), "utf8");
+const workspaceCode = fs.readFileSync(path.join(projectRoot, "workspace.js"), "utf8");
 
-if (!/<h1>CharacterVoiceDesigner <span class="version-badge">Ver 0\.2<\/span><\/h1>/.test(indexHtml)) {
-  throw new Error("The designer branch version badge is not Ver 0.2");
+if (!/<h1>CharacterVoiceDesigner <span class="version-badge">Ver 0\.3<\/span><\/h1>/.test(indexHtml)) {
+  throw new Error("The designer version badge is not Ver 0.3");
 }
-if (!/<button class="tab-button" data-tab-target="ttsModelTab">TTSモデル<\/button>/.test(indexHtml)
-  || !/<button class="tab-button" data-tab-target="outputTab">出力デモ<\/button>/.test(indexHtml)) {
-  throw new Error("The TTS model and output demo workflow tabs are missing");
+if (!/data-tab-target="seedSearchTab"/.test(indexHtml)
+  || !/data-tab-target="finalPreviewTab"/.test(indexHtml)
+  || !/move\("\.tts-demo-panel"/.test(workspaceCode)) {
+  throw new Error("The TTS controls are not mapped to the six-step workflow");
 }
 if (!/<select id="referenceImageStyleInput">\s*<option value="illustration" selected>/.test(indexHtml)) {
   throw new Error("Illustration is not the default reference-image style");
@@ -33,8 +36,8 @@ if (!/id="syllableSetInput"[\s\S]*value="japanese_core_cv"/.test(indexHtml)
   || !/id="recordAuditoryEvaluationBtn"/.test(indexHtml)) {
   throw new Error("Syllable dataset export or vowel A(x) tuning controls are missing from the UI");
 }
-if (!/data-tab-target="vowelTab">母音試聴<\/button>/.test(indexHtml)
-  || !/data-tab-target="consonantTab">子音試聴<\/button>/.test(indexHtml)
+if (!/data-tab-target="vowelTab"><span>03<\/span>母音確認<\/button>/.test(indexHtml)
+  || !/data-tab-target="consonantTab"[^>]*>鼻音確認<\/button>/.test(indexHtml)
   || !/id="vowelExecutionSliders"/.test(indexHtml)
   || !/id="consonantExecutionSliders"/.test(indexHtml)
   || !/id="vowelCalibrationMount"/.test(indexHtml)
@@ -85,8 +88,8 @@ if (!/id="physicalStageSpectrumCanvas"/.test(indexHtml)
 if (!/<input id="projectTitleInput"[^>]*value="voice_profile"/.test(indexHtml)) {
   throw new Error("Default profile name is not voice_profile");
 }
-if (!/<aside id="floatingPreviewDock" class="floating-action-dock"[^>]*hidden>[\s\S]*id="vowelSelect"[\s\S]*id="playSampleButton"/.test(indexHtml)) {
-  throw new Error("Detail-only phoneme selection and sample playback dock is missing from the UI");
+if (!/<aside id="floatingPreviewDock" class="audition-home"[^>]*hidden>[\s\S]*id="vowelSelect"[\s\S]*id="playSampleButton"/.test(indexHtml)) {
+  throw new Error("Integrated phoneme selection and sample playback home is missing");
 }
 if (!/<section[^>]*id="setupTab"[\s\S]*<button id="analyzeBtn"[^>]*>解析<\/button>/.test(indexHtml)) {
   throw new Error("Analysis action is not available in the basic-information workflow");
@@ -97,11 +100,11 @@ if (!/<section[^>]*id="detailTab"[\s\S]*<button id="recalculateBtn"[^>]*>再計�
 if (/id="rangeKInput"|id="glottalClosureInput"/.test(indexHtml)) {
   throw new Error("Retired global range or glottal-tendency sliders remain in the UI");
 }
-if (!/\.floating-action-dock\s*\{[^}]*position:\s*fixed;[^}]*right:\s*16px;[^}]*bottom:\s*16px;/.test(styleSheet)) {
-  throw new Error("Persistent action dock is not fixed to the desktop viewport");
+if (!/\.audition-home\s*\{[^}]*position:\s*static/.test(workspaceStyle)) {
+  throw new Error("Audition should be integrated, not a fixed overlay");
 }
-if (!/@media \(max-width: 640px\)\s*\{[\s\S]*?\.floating-action-dock\s*\{[^}]*grid-template-columns:\s*1fr 1fr;/.test(styleSheet)) {
-  throw new Error("Persistent action dock is not adapted to the mobile viewport");
+if (!/@media \(max-width: 900px\)[\s\S]*?\.audition-home/.test(workspaceStyle)) {
+  throw new Error("Audition home is not adapted to narrow viewports");
 }
 if (!/#analyzeBtn\s*\{[^}]*white-space:\s*nowrap;[^}]*writing-mode:\s*horizontal-tb;/.test(styleSheet)) {
   throw new Error("The basic analysis action is not protected from vertical text wrapping");
@@ -230,6 +233,11 @@ if (!/els\.recalculateBtn\?\.addEventListener\("click", runDetailRecalculation\)
 }
 if (!/els\.globalImageWeight\?\.addEventListener\("input", renderImageWeightRecalculationState\)/.test(appCode)) {
   throw new Error("Image-weight edits are not kept pending until explicit recalculation");
+}
+
+if (process.argv.includes("--ui-only")) {
+  console.log("Tube UI and integration contracts passed; DSP generation suite skipped by request");
+  process.exit(0);
 }
 
 eval(`${appCode}
@@ -1805,7 +1813,7 @@ const rangeExport = buildExport();
 if (rangeExport.schema_version !== "character_voice_designer_0.1") {
   throw new Error("Export schema was not upgraded for the range-semantics revision");
 }
-if (rangeExport.app_version !== "0.2" || rangeExport.app !== "CharacterVoiceDesigner") {
+if (rangeExport.app_version !== "0.3" || rangeExport.app !== "CharacterVoiceDesigner") {
   throw new Error("Export metadata is not marked as CharacterVoiceDesigner 0.2");
 }
 if (rangeExport.performance_range_overrides?.respiratory_support?.min !== 0.72

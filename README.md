@@ -1,10 +1,15 @@
 # CharacterVoiceDesigner
 
-Current branch version: Ver 0.2
+Current branch version: Ver 0.3
 
-See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the Ver 0.2 implementation scope and
+See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the implementation scope and
 known experimental boundaries. Product versions are independent from serialized
 schema identifiers; existing `*_0.1` schemas remain unchanged for compatibility.
+
+The three-pane UI provides a six-step workflow. The design, speaker, and experiment
+workspaces share the existing numerical model and profile format. Reference edits require
+explicit reapplication; internal design points are edited separately in the physical
+model. The UI can be previewed locally by opening `index.html` without a TTS runtime.
 
 CharacterVoiceDesigner converts appearance-derived and manually designed voice features into backend-neutral identity anchors and serializable control functions. The Character Voice Lab physical synthesizer remains available as an experimental profile-audition, calibration, and sample-acoustics layer.
 
@@ -42,7 +47,7 @@ The first launch prepares everything under the ignored `runtime/` directory:
 
 No Visual Studio, CMake, CUDA Toolkit, system Python, or pre-existing `audio.cpp` checkout is required. An internet connection is required on the first run. It downloads several gigabytes and should be started with at least 10 GB of free disk space. Later launches validate and reuse the local environment without downloading it again.
 
-The launcher starts the loopback-only WebUI and opens it. `audio.cpp` is started only after a model and compute device are selected in the TTS Model tab; changing those conditions replaces the previous server process. Run `stop_webui.bat` to stop only the processes owned by the launcher. Logs are stored in `runtime/logs/`.
+The launcher starts the loopback-only WebUI and opens it. `audio.cpp` is started only after a model and compute device are selected in step 4 (Seed Search), in the right inspector; changing those conditions replaces the previous server process. Run `stop_webui.bat` to stop only the processes owned by the launcher. Logs are stored in `runtime/logs/`.
 
 Analysis, profile handling, speech generation, and F0 correction run only on loopback-bound services on the user's PC. A browser Content Security Policy restricts API connections to the same local origin, and the bridge rejects non-loopback bind and upstream addresses. Reference images, profile values, input text, and generated audio are not uploaded. First setup and updates do contact upstream distribution services to download software and model files; project data is not included in those requests.
 
@@ -123,7 +128,7 @@ warnings, not speaker-identification claims.
 
 ### Official Speaker Inversion training
 
-The **TTS Model** tab also provides an isolated, Linux/CUDA Speaker Inversion workflow.
+Step 5 (**Speaker Training**) provides an isolated, Linux/CUDA Speaker Inversion workflow.
 It accepts multiple local WAV files with an exact transcript for each file, prepares
 the official latent manifest, trains only the speaker tokens, and tests the resulting
 `.speaker.safetensors` with the same `Aratako/Irodori-TTS-v4-Small` checkpoint.
@@ -132,7 +137,7 @@ The first **Prepare training environment** operation clones the official
 `Aratako/Irodori-TTS` repository at commit
 `d48dd92b943fa5dbcb88150eb974c25d8709df9b`, installs its locked `cu128` environment,
 and downloads v4-Small under ignored `runtime/speaker_inversion/`. It does not alter
-the system CUDA installation or NVIDIA driver. The TTS Model tab selects the physical
+the system CUDA installation or NVIDIA driver. Its right inspector selects the physical
 training GPU and applies an optional PyTorch VRAM ceiling before any upstream model
 allocation. Training defaults to the official
 16-token, `0.01` learning-rate recipe with 3000 steps, while using batch size 1 as a
@@ -148,7 +153,7 @@ and training cannot begin unless every selected sample produced a valid latent.
 Setup is considered complete only after the isolated PyTorch reports a CUDA build,
 sees an NVIDIA device, and completes a small CUDA tensor allocation. If an older CPU
 PyTorch wheel remains in the environment, the same GUI setup operation reinstalls the
-locked `cu128` torch packages. The TTS Model tab reports the detected GPU, PyTorch
+locked `cu128` torch packages. The training stage reports the detected GPU, PyTorch
 version, and a repair reason when this preflight fails. The same check runs against the
 selected physical GPU immediately before official training and generation, so a stale
 environment or hidden device cannot start a long job.
@@ -423,7 +428,7 @@ runtime/mm/Scripts/python.exe -m unittest tests/voice_identity_test.py
 
 ## Experiment workspace
 
-The **Experiment** tab beside **TTS Model** is the primary interface for local
+The separate **Experiments/Diagnostics** workspace is the primary interface for local
 research utilities. It runs generation-observation parity checks, Speaker
 Inversion compatibility checks, Seed/F0 benchmarks, 4/8/12/16/20 Step stability
 experiments, generated-voice evaluation, and dependency diagnostics without

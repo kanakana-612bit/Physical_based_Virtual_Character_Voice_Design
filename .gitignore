@@ -15,3 +15,11 @@ benchmark_results/*
 !benchmark_results/published/
 !benchmark_results/published/**
 server.character_voice_designer.json
+
+# Private working documents must remain outside the release tree.
+/_private/
+/private-documents/
+/docs/UI_SPEC_*.md
+/docs/UI_VALIDATION_*.md
+/docs/ui-redesign-notes-*.md
+/docs/ui-workflow-mapping-*.md

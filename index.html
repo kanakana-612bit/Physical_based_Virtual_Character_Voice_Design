@@ -5,15 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CharacterVoiceDesigner</title>
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./workspace.css?v=0.3" />
   </head>
-  <body class="public-release">
+  <body class="public-release studio-shell">
     <header class="app-header">
       <div class="header-leading">
         <div>
-          <h1>Character Voice Design Lab <span class="version-badge">Ver 0.2 / Public Preview</span></h1>
-          <p>外見から声道を設計し、再現可能な話者条件へ接続する</p>
+          <h1>CharacterVoiceDesigner <span class="version-badge">Ver 0.3</span></h1>
         </div>
       </div>
+      <nav id="workspaceSwitch" aria-label="ワークスペース">
+        <button type="button" data-workspace="design" class="active">設計</button>
+        <button type="button" data-workspace="speaker">話者化</button>
+        <button type="button" data-workspace="experiment">実験・診断</button>
+      </nav>
       <div class="header-actions">
         <label class="header-field language-field">
           表示言語
@@ -669,6 +674,27 @@
           <canvas id="physicalCrossSectionCanvas" width="900" height="270" aria-label="選択母音の2.5D声道断面列"></canvas>
         </section>
 
+        <section class="pane physical-area-pane">
+          <div class="pane-head"><h2>断面積関数 A(x)</h2><span>母音別の編集状態</span></div>
+          <canvas id="physicalAreaCanvas" width="900" height="260" tabindex="0" aria-label="母音別の断面積編集グラフ"></canvas>
+        </section>
+        <details id="physicalDiagnostics" class="pane">
+          <summary>物理プレビューの診断</summary>
+          <div class="physical-audition-toolbar">
+            <label><input type="checkbox" data-physical-audition-stage="self_oscillating_source" checked />自励声門源</label>
+            <label><input type="checkbox" data-physical-audition-stage="phonation_dynamics" checked />発声ダイナミクス</label>
+            <label><input type="checkbox" data-physical-audition-stage="source_spectral_shape" checked />音源スペクトル</label>
+            <label><input type="checkbox" data-physical-audition-stage="source_tract_coupling" checked />声門・声道結合</label>
+            <label><input type="checkbox" data-physical-audition-stage="distributed_loss" checked />分布損失</label>
+            <label><input type="checkbox" data-physical-audition-stage="resonance_bandwidth" checked />共鳴帯域</label>
+            <label><input type="checkbox" data-physical-audition-stage="output_conditioning" checked />出力調整</label>
+            <label><input type="checkbox" data-physical-audition-stage="higher_order_modes" checked />高次モード</label>
+            <label><input type="checkbox" data-physical-audition-stage="side_branches" checked />側枝</label>
+            <label><input type="checkbox" data-physical-audition-stage="body_resonance" checked />体幹反響</label>
+          </div>
+          <div class="audio-actions"><button id="physicalPlayFullBandBtn" type="button">全帯域を試聴</button><button id="physicalPlayLowBandBtn" type="button">4.5 kHz以下を試聴</button></div>
+          <p id="physicalEnvelopeSummary" class="note"></p>
+        </details>
         <details id="physicalAdvancedSettings" class="pane physical-advanced-settings">
           <summary>高度な設定</summary>
           <div id="physicalAdvancedSettingsMount" class="physical-advanced-settings-content"></div>
@@ -1631,7 +1657,8 @@
       </section>
     </main>
 
-    <aside id="floatingPreviewDock" class="floating-action-dock" aria-label="音素プレビュー" hidden>
+    <aside id="floatingPreviewDock" class="audition-home" aria-label="母音ターゲットと単音プレビュー" hidden>
+      <div class="audition-heading"><strong id="auditionHeading">母音ターゲット＋単音プレビュー</strong><output id="auditionStatus" aria-live="polite">未生成</output></div>
       <label class="floating-phoneme-select">
         発音記号
         <select id="vowelSelect">
@@ -1642,7 +1669,10 @@
           <option value="o">/o/</option>
         </select>
       </label>
-      <button id="playSampleButton" class="primary" type="button">▶ サンプル再生</button>
+      <button id="playSampleButton" class="primary" type="button">再生</button>
+      <button id="regeneratePreviewBtn" type="button">再生成</button>
+      <label class="inline-check"><input id="autoRegeneratePreview" type="checkbox" />自動再生成</label>
+      <audio id="physicalPreviewAudio" controls hidden></audio>
     </aside>
 
     <script src="./reference_data.js"></script>
@@ -1650,7 +1680,8 @@
     <script src="./prior_resolver.js"></script>
     <script src="./project_package.js"></script>
     <script src="./landmark_schema.js"></script>
-    <script src="./voice_control_profile.js?v=0.2"></script>
-    <script src="./app.js?v=0.2-nasal-acoustics-20261009"></script>
+    <script src="./voice_control_profile.js?v=0.3"></script>
+    <script src="./app.js?v=0.3"></script>
+    <script src="./workspace.js?v=0.3"></script>
   </body>
 </html>

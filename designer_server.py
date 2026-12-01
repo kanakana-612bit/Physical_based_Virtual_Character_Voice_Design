@@ -60,7 +60,7 @@ from voice_identity import VoiceIdentityError, VoiceIdentityStore
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-APPLICATION_VERSION = "0.2"
+APPLICATION_VERSION = "0.3"
 MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 LANGUAGE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9-]{1,15}$")
 SPEAKER_CONDITION_NAME_PATTERN = re.compile(

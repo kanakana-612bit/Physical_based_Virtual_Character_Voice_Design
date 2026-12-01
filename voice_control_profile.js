@@ -134,7 +134,9 @@
   function normalizeOverrides(overrides) {
     const result = {};
     for (const definition of CONTROL_DEFINITIONS) {
-      const value = Number(overrides?.[definition.key]);
+      const raw = overrides?.[definition.key];
+      if (raw == null || (typeof raw === "string" && !raw.trim()) || typeof raw === "boolean") continue;
+      const value = Number(raw);
       if (!Number.isFinite(value)) continue;
       result[definition.key] = round(clamp(value, definition.min, definition.max), definition.digits + 2);
     }
@@ -233,7 +235,7 @@
     return {
       schema_version: "character_voice_identity_function_0.1",
       app: "CharacterVoiceDesigner",
-      app_version: context.app_version ?? "0.2",
+      app_version: context.app_version ?? "0.3",
       project_title: context.project_title ?? "voice_profile",
       generated_at: context.generated_at ?? new Date().toISOString(),
       purpose: "backend-neutral intermediate functions for preserving designed external voice identity",

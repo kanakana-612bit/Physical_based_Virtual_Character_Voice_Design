@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const assert = require("node:assert/strict");
 
 global.window = global;
 const projectRoot = path.resolve(__dirname, "..");
@@ -27,6 +28,11 @@ const context = {
 };
 
 const profile = window.CVD_PROFILE.build(context);
+assert.deepEqual(window.CVD_PROFILE.normalizeOverrides({
+  f0_mean_hz: null, speaking_rate: "", energy: undefined,
+  timbre_brightness: "  ", articulation_clarity: false, breathiness: 0,
+}), { breathiness: 0 }, "Unset overrides must remain unset; explicit zero must survive");
+assert.equal(window.CVD_PROFILE.build({ ...context, design_overrides: { f0_mean_hz: null } }).identity_anchor.f0_mean_hz, 225);
 if (profile.schema_version !== "character_voice_identity_function_0.1") {
   throw new Error("Unexpected VoiceControlProfile schema");
 }
