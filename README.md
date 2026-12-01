@@ -413,6 +413,7 @@ Regression tests:
 node tests/landmark_schema.test.js
 node tests/voice_control_profile.test.js
 node tests/tube_synthesis_smoke.test.js
+node tests/spatial_oversampling_regression.test.js
 runtime/mm/Scripts/python.exe -m unittest tests/designer_server_test.py tests/audio_postprocess_test.py
 runtime/mm/Scripts/python.exe -m unittest tests/experiment_jobs_test.py
 runtime/mm/Scripts/python.exe -m unittest tests/seed_f0_benchmark_test.py
@@ -420,6 +421,13 @@ runtime/mm/Scripts/python.exe -m unittest tests/step_stability_benchmark_test.py
 runtime/mm/Scripts/python.exe -m unittest tests/voice_evaluator_test.py
 runtime/mm/Scripts/python.exe -m unittest tests/voice_identity_test.py
 ```
+
+## VectorEngine 1.0 experiments
+
+Code, scripts and a manual (in Japanese) for reproducing the batched vocal-tract
+evaluation experiments on a host CPU and on NEC VectorEngine 1.0 are in
+[`vectorengine/`](vectorengine/README.md). The VectorEngine runs have not been
+performed yet.
 
 ## Experiment workspace
 

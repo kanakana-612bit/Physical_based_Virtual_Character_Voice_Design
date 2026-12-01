@@ -1,5 +1,36 @@
 # CharacterVoiceDesigner Release Notes
 
+## Static-Tube Resonance Evaluation in the Frequency Domain - 2026-11-30
+
+- `coreTubeResonancesForAreas` now evaluates the transfer function of the static
+  tube at the 293 analysis frequencies (`staticTubeResonancesForAreas`) instead of
+  time-stepping 2048 samples and applying Goertzel to the impulse response.
+- It is valid only for what that function evaluates: static areas, an impulse
+  source and no source-tract coupling. The response is not truncated at 2048
+  samples, and the strongly attenuated decimation alias is left out.
+- The previous time-domain implementation is kept for comparison in
+  `vectorengine/js/baseline.js`. Reproduction steps and recorded results are in
+  `vectorengine/`.
+
+## Glottal-End Tube Interpolation Fix - 2026-11-30
+
+- Fixed `spatiallyOversampleTubeValues`. Before the first section centre, the
+  interpolation fraction was measured from an unclamped index, so the first
+  internal value leaned toward the second section (`[1, 2, 3]` at 2x started
+  `1.75, 1.25`). Both ends of every array now hold the end value.
+- This changes oversampled synthesis, including the vowel renderer and the nasal
+  paths. The affected end is the glottal end of oral arrays and the inlet of the
+  nasal path.
+- With 2x oversampling and unchanged area functions for one synthetic test
+  profile, the five Japanese vowels showed upward resonance shifts of 0-15 Hz
+  (F2), 15-30 Hz (F3) and 30-60 Hz (F4) on a 15 Hz analysis grid; F1 was
+  unchanged.
+- In the smoke-test diagnostics run at 2x, the `/ma/`, `/na/` and `/ni/` nasal
+  windows are about 1.1-1.3 dB weaker relative to the following vowel. That run
+  fails the same nine checks before and after this fix. Auditory and level
+  calibrations have not been repeated.
+- Added `tests/spatial_oversampling_regression.test.js`.
+
 ## Nasal Acoustic-Path Parity Fix - 2026-10-09
 
 - Fixed omissions in the nasal path: both `/m/` and the three-channel `/n/`
