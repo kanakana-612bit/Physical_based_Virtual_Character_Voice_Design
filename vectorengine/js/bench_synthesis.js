@@ -1,12 +1,25 @@
 // Host-side timings that motivated the study: where the time goes in one second of
 // two-mass source + tube synthesis, in one resonance evaluation and in one vowel.
 // Usage: node bench_synthesis.js
+// Internal: node bench_synthesis.js --vowel original|app
+const { execFileSync } = require("child_process");
 const vm = require("vm");
 const { loadApp } = require("./load_app.js");
 
-loadApp();
-console.log("node", process.version, process.arch);
-vm.runInThisContext(`
+const [flag, mode] = process.argv.slice(2);
+if (flag === "--vowel") {
+  vowelTimings(mode);
+} else {
+  stageTimings();
+  // One process per evaluation: swapping the function inside one process makes V8
+  // re-optimise the callers and distorts the comparison.
+  for (const m of ["original", "app"]) execFileSync(process.execPath, [__filename, "--vowel", m], { stdio: "inherit" });
+}
+
+function stageTimings() {
+  loadApp();
+  console.log("node", process.version, process.arch);
+  vm.runInThisContext(`
 {
   const SR = 44100;
   const geometry = buildVocalTractGeometry();
@@ -33,13 +46,26 @@ vm.runInThisContext(`
   console.log("  core ns per section update:", (core * 1e6 / (hiOptions.sampleCount * hiAreas.length)).toFixed(2));
   time("resonance evaluation, original (2048-sample IR + Goertzel)", () => baselineCoreTubeResonancesForAreas(af.areas_cm2, SR, state.constraints, motor), 200);
   time("resonance evaluation, app.js (frequency domain)", () => coreTubeResonancesForAreas(af.areas_cm2, SR, state.constraints, motor), 200);
-  const current = coreTubeResonancesForAreas;
-  const vowel = () => { state.phoneticAreaCalibrationCache.clear(); return synthesizeVowel("a", { sampleRate: SR }); };
-  coreTubeResonancesForAreas = baselineCoreTubeResonancesForAreas;
-  time("synthesizeVowel('a'), original evaluation, calibration cache cleared", vowel, 5);
-  coreTubeResonancesForAreas = current;
-  time("synthesizeVowel('a'), app.js, calibration cache cleared", vowel, 5);
-  time("synthesizeVowel('a'), app.js, calibration cache kept", () => synthesizeVowel("a", { sampleRate: SR }), 5);
-  const rendered = synthesizeVowel("a", { sampleRate: SR });
-  console.log("vowel samples:", (rendered.samples || rendered).length);
 }`);
+}
+
+// A whole vowel as the app renders it. With the calibration cache cleared, the
+// area adaptation for /a/ runs again on every call.
+function vowelTimings(name) {
+  loadApp(name === "original" ? { before: "coreTubeResonancesForAreas = baselineCoreTubeResonancesForAreas;" } : {});
+  globalThis.__name = name === "original" ? "original evaluation" : "app.js";
+  vm.runInThisContext(`
+{
+  const time = (label, fn) => {
+    fn(); fn(); fn();
+    const t = process.hrtime.bigint();
+    for (let i = 0; i < 10; i++) fn();
+    console.log(label.padEnd(68), (Number(process.hrtime.bigint() - t) / 1e7).toFixed(2), "ms");
+  };
+  let samples = 0;
+  const render = () => { const r = synthesizeVowel("a", { sampleRate: 44100 }); samples = (r.samples || r).length; };
+  time("synthesizeVowel('a'), " + __name + ", calibration cache cleared", () => { state.phoneticAreaCalibrationCache.clear(); render(); });
+  time("synthesizeVowel('a'), " + __name + ", calibration cache kept", render);
+  console.log("vowel samples:", samples);
+}`);
+}
