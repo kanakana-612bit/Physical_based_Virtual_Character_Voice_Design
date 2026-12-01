@@ -1,0 +1,7 @@
+# commit 0303f3e37f1e3d32e8d0ba036e021f25e5264ad5, v22.23.5
+PASS tests/landmark_schema.test.js : Landmark calibration passed; 330 app IDs resolved; 353 unique HTML IDs.
+PASS tests/nasal_source_regression.test.js : Nasal shared-source and stage-diagnostic regression checks passed
+FAIL tests/physical_model_workspace.test.js : Error: The physical vocal-tract workspace tab is missing
+PASS tests/spatial_oversampling_regression.test.js : spatial oversampling regression checks passed
+FAIL tests/tube_synthesis_smoke.test.js : Error: The designer branch version badge is not Ver 0.2
+PASS tests/voice_control_profile.test.js : VoiceControlProfile and audio.cpp adapter tests passed

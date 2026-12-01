@@ -1,0 +1,7 @@
+node v22.23.5 x64
+same resonance frequencies: 512 / 512
+fully identical peak objects: 386 / 512  largest field differences: {"level_db":0.0020000000000024443,"prominence_db":0.0010000000000012221,"bandwidth_3db_hz":0}
+original (time loop + decimation + Goertzel)     9.709 ms per evaluation, 103 per second
+frequency domain (app.js)                        0.592 ms per evaluation, 1689 per second
+build area function 'a' (evaluations per build: 9): 87.6 ms -> 5.8 ms
+identical areas: true  iterations: 1

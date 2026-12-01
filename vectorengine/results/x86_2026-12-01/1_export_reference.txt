@@ -1,0 +1,7 @@
+wrote build/ref.bin: 512 cases, 20 sections, 2048 samples, 293 bins
+node v22.23.5 x64
+loss params: {"wall_loss":0.018,"viscothermal_loss":0.012,"high_frequency_damping":0.28,"wall_compliance":0.18,"resonance_broadening":0.26,"lip_radiation_smoothing":0.32} closure: 0.5818181818181819
+cases where the re-built options differ from the baseline function: 0
+cases with fewer than 4 peaks: 22
+app.js sha256: 37df45059589371c891c92a562b2c322ab2e06ee00edacd41de54dc7aac07d1c (as recorded)
+ref.bin sha256: cd461166265cfcf4cf03642be6f3688817ee69d372bb48282b1cfc3137fc24d9 (identical to the recorded reference)

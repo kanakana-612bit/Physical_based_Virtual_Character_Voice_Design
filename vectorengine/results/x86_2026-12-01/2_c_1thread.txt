@@ -1,0 +1,20 @@
+cases 512, benchmark instances 4096, block 64, threads 1, DFT: loops, kernel: all
+
+== agreement with the JavaScript reference (512 cases)
+kernel                                   IR err     dB err     dB err  same peaks  max diff
+                                      (rel.max)  (>-40 dB)     (mean)                  [Hz]
+time  js-like (f32 state, f64 math)    0.00e+00   0.00e+00   0.00e+00   512/512           0
+time  f64                              1.18e-06   1.00e-03   6.45e-06   512/512           0
+time  f32 (packed on VE)               2.30e-06   1.00e-03   1.08e-05   512/512           0
+freq  f64                                     -   1.00e-03   3.82e-05   512/512           0
+freq  f64 + alias term                        -   1.00e-03   7.30e-06   512/512           0
+freq  f32 (packed on VE)                      -   1.00e-03   4.66e-05   512/512           0
+
+== throughput (best of 3)
+kernel                                  seconds  instances/s | share: coef / solve / DFT / peaks
+time  js-like (f32 state, f64 math)      3.3968         1206 |    0%   83%   16%    1%
+time  f64                                1.7944         2283 |    0%   71%   28%    1%
+time  f32 (packed on VE)                 0.9834         4165 |    0%   69%   29%    2%
+freq  f64                                0.1305        31376 |    1%   87%    0%   12%
+freq  f64 + alias term                   0.2312        17718 |    1%   93%    0%    7%
+freq  f32 (packed on VE)                 0.0852        48075 |    2%   79%    0%   19%

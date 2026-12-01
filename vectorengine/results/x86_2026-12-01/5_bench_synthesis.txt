@@ -1,0 +1,15 @@
+# re-recorded at commit 0303f3e37f1e3d32e8d0ba036e021f25e5264ad5 (the script changed after the other records)
+node v22.23.5 x64
+tube sections (output grid): 20  internal: 40
+1 s audio: two-mass source + KL tube, 2x grid (incl. wrapper)        211.55 ms
+  core time stepping only                                            127.49 ms
+  band-limited decimation only                                       82.19 ms
+  core ns per section update: 36.14
+resonance evaluation, original (2048-sample IR + Goertzel)           10.39 ms
+resonance evaluation, app.js (frequency domain)                      0.71 ms
+synthesizeVowel('a'), original evaluation, calibration cache cleared 552.68 ms
+synthesizeVowel('a'), original evaluation, calibration cache kept    373.04 ms
+vowel samples: 61299
+synthesizeVowel('a'), app.js, calibration cache cleared              377.28 ms
+synthesizeVowel('a'), app.js, calibration cache kept                 372.39 ms
+vowel samples: 61299
