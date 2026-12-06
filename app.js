@@ -1,5 +1,6 @@
 const state = {
   mode: "body",
+  profileLoaded: false,
   images: { body: null, face: null, profile: null },
   imageNames: { body: null, face: null, profile: null },
   imageFiles: { body: null, face: null, profile: null },
@@ -95,6 +96,7 @@ const state = {
   nasalPreviewDiagnostics: {},
   nasalPairComparison: null,
   nasalProfileDrag: null,
+  nasalProfileEndpoint: "start",
   voiceControlOverrides: {},
   ttsCaptionManual: false,
   ttsResultBlob: null,
@@ -123,13 +125,14 @@ const state = {
   speakerInversionPollTimer: null,
 };
 
-const referenceData = window.CVL_REFERENCE;
-const priorResolver = window.CVL_PRIOR_RESOLVER;
-const projectPackage = window.CVL_PROJECT_PACKAGE;
-const landmarkSystem = window.CVL_LANDMARKS;
-const voiceControlProfile = window.CVD_PROFILE;
-const labels = landmarkSystem.labels;
-const featureDefs = referenceData.anthropometricFeaturePriors;
+// The audio worklet loads the same DSP functions in a scope without a DOM.
+const referenceData = globalThis.CVL_REFERENCE;
+const priorResolver = globalThis.CVL_PRIOR_RESOLVER;
+const projectPackage = globalThis.CVL_PROJECT_PACKAGE;
+const landmarkSystem = globalThis.CVL_LANDMARKS;
+const voiceControlProfile = globalThis.CVD_PROFILE;
+const labels = landmarkSystem?.labels;
+const featureDefs = referenceData?.anthropometricFeaturePriors;
 const APP_VERSION = "0.3";
 const PUBLIC_WORKFLOW_TABS = Object.freeze([
   "setupTab",
@@ -288,7 +291,7 @@ const performanceRangeGroups = {
   trunk: [trunkPhysiologyControls.find((control) => control.key === "respiratory_support")],
 };
 
-const els = {
+const els = typeof document === "undefined" ? null : {
   projectTitleInput: document.getElementById("projectTitleInput"),
   dataSourceInput: document.getElementById("dataSourceInput"),
   playSampleButton: document.getElementById("playSampleButton"),
@@ -350,9 +353,11 @@ const els = {
   profileImageCanvas: document.getElementById("profileImageCanvas"),
   vocalTractCanvas: document.getElementById("vocalTractCanvas"),
   tractProfileCanvas: document.getElementById("tractProfileCanvas"),
+  vowelSagittalCanvas: document.getElementById("vowelSagittalCanvas"),
   tractCrossSectionCanvas: document.getElementById("tractCrossSectionCanvas"),
   tractRegionSummary: document.getElementById("tractRegionSummary"),
   physicalSagittalCanvas: document.getElementById("physicalSagittalCanvas"),
+  physicalAreaCanvas: document.getElementById("physicalAreaCanvas"),
   physicalTransferCanvas: document.getElementById("physicalTransferCanvas"),
   physicalStageSpectrumCanvas: document.getElementById("physicalStageSpectrumCanvas"),
   physicalGlottalCanvas: document.getElementById("physicalGlottalCanvas"),
@@ -408,6 +413,8 @@ const els = {
   tractEditStatus: document.getElementById("tractEditStatus"),
   editAreaModeBtn: document.getElementById("editAreaModeBtn"),
   editWidthModeBtn: document.getElementById("editWidthModeBtn"),
+  physicalEditAreaModeBtn: document.getElementById("physicalEditAreaModeBtn"),
+  physicalEditWidthModeBtn: document.getElementById("physicalEditWidthModeBtn"),
   nudgeTractDownBtn: document.getElementById("nudgeTractDownBtn"),
   nudgeTractUpBtn: document.getElementById("nudgeTractUpBtn"),
   tractSelectedPointValue: document.getElementById("tractSelectedPointValue"),
@@ -421,12 +428,16 @@ const els = {
   recordAuditoryEvaluationBtn: document.getElementById("recordAuditoryEvaluationBtn"),
   auditoryEvaluationVowel: document.getElementById("auditoryEvaluationVowel"),
   auditoryEvaluationHistory: document.getElementById("auditoryEvaluationHistory"),
-  nasalTokenSelect: document.getElementById("nasalTokenSelect"),
+  consonantSelect: document.getElementById("consonantSelect"),
   nasalCalibrationStatus: document.getElementById("nasalCalibrationStatus"),
   nasalProfileCanvas: document.getElementById("nasalProfileCanvas"),
   nasalParameterSummary: document.getElementById("nasalParameterSummary"),
   nasalClosurePositionInput: document.getElementById("nasalClosurePositionInput"),
   nasalClosurePositionValue: document.getElementById("nasalClosurePositionValue"),
+  nasalClosureStartInput: document.getElementById("nasalClosureStartInput"),
+  nasalClosureStartValue: document.getElementById("nasalClosureStartValue"),
+  nasalClosureEndInput: document.getElementById("nasalClosureEndInput"),
+  nasalClosureEndValue: document.getElementById("nasalClosureEndValue"),
   nasalClosureAreaInput: document.getElementById("nasalClosureAreaInput"),
   nasalClosureAreaValue: document.getElementById("nasalClosureAreaValue"),
   nasalClosureWidthInput: document.getElementById("nasalClosureWidthInput"),
@@ -732,20 +743,166 @@ function landmarkStyle(mode, key) {
   return { fill: "#167785", stroke: "white", text: "#24545a" };
 }
 
+// Card plots draw in CSS pixels. Source images retain their calibrated
+// 720 × 560 coordinates, and other graphs retain their original drawing units.
+const plotSurfaces = new WeakMap();
+const svgNamespace = "http://www.w3.org/2000/svg";
+
+function plotSize(canvas) {
+  return plotSurfaces.get(canvas) ?? canvas;
+}
+
+function plotDisplayScale(canvas) {
+  return plotSurfaces.get(canvas)?.displayScale ?? 1;
+}
+
+function plotFont(size) {
+  return `${size}px "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif`;
+}
+
+function chartFont(ctx, size = 13) {
+  return plotFont(size / plotDisplayScale(ctx.canvas));
+}
+
+function installPlotSurfaces() {
+  const observer = new ResizeObserver(entries => {
+    let needsRedraw = false;
+    for (const entry of entries) {
+      const canvas = entry.target;
+      const surface = plotSurfaces.get(canvas);
+      const { width, height } = entry.contentRect;
+      if (width <= 0 || height <= 0) continue;
+      const cardResized = surface.isCard && (surface.width !== width || surface.height !== height);
+      if (cardResized) {
+        surface.width = width;
+        surface.height = height;
+        surface.labels.setAttribute("viewBox", `0 0 ${width} ${height}`);
+      }
+      const scale = width / surface.width;
+      if (surface.displayScale !== scale) {
+        surface.displayScale = scale;
+        needsRedraw = true;
+      }
+      if (surface.isSource) continue;
+      const pixelWidth = Math.max(1, Math.round(width * window.devicePixelRatio));
+      const pixelHeight = Math.max(1, Math.round(height * window.devicePixelRatio));
+      if (!cardResized && canvas.width === pixelWidth && canvas.height === pixelHeight) continue;
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+      canvas.getContext("2d").setTransform(pixelWidth / surface.width, 0, 0, pixelHeight / surface.height, 0, 0);
+      needsRedraw = true;
+    }
+    if (needsRedraw) draw();
+  });
+  for (const canvas of document.querySelectorAll("main.workspace canvas")) {
+    if (canvas.closest("[data-independent-plot], #vowelFormantView")) continue;
+    const { width, height } = canvas;
+    const isSource = Boolean(canvas.closest(".canvas-stack"));
+    if (!isSource) {
+      const viewport = document.createElement("div");
+      const surface = document.createElement("div");
+      viewport.className = "graph-viewport";
+      viewport.tabIndex = 0;
+      viewport.setAttribute("role", "region");
+      viewport.setAttribute("aria-label", canvas.getAttribute("aria-label"));
+      surface.className = "graph-surface";
+      surface.style.setProperty("--plot-width", `${width}px`);
+      surface.style.aspectRatio = `${width} / ${height}`;
+      canvas.before(viewport);
+      viewport.append(surface);
+      surface.append(canvas);
+    }
+    const labels = document.createElementNS(svgNamespace, "svg");
+    labels.classList.add("plot-labels");
+    labels.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    labels.setAttribute("focusable", "false");
+    canvas.after(labels);
+    const isCard = Boolean(canvas.closest(".physical-card, .vowel-design-card"));
+    plotSurfaces.set(canvas, { width, height, labels, isSource, isCard, displayScale: 1 });
+    if ("devicePixelContentBoxSize" in ResizeObserverEntry.prototype) {
+      observer.observe(canvas, { box: "device-pixel-content-box" });
+    } else {
+      observer.observe(canvas);
+    }
+  }
+}
+
+function clearPlot(ctx) {
+  const { width, height, labels } = plotSize(ctx.canvas);
+  labels?.replaceChildren();
+  ctx.clearRect(0, 0, width, height);
+}
+
+function drawPlotText(ctx, value, x, y) {
+  const surface = plotSurfaces.get(ctx.canvas);
+  if (!surface) return;
+  const text = document.createElementNS(svgNamespace, "text");
+  text.textContent = value;
+  text.setAttribute("x", x);
+  text.setAttribute("y", y);
+  text.setAttribute("fill", ctx.fillStyle);
+  text.setAttribute("text-anchor", ({ center: "middle", right: "end", end: "end" })[ctx.textAlign] ?? "start");
+  const baseline = { middle: "central", top: "text-before-edge", bottom: "text-after-edge" }[ctx.textBaseline];
+  if (baseline) text.setAttribute("dominant-baseline", baseline);
+  if (ctx.globalAlpha !== 1) text.setAttribute("opacity", ctx.globalAlpha);
+  text.style.font = ctx.font;
+  // Keep the local drawing transform but remove the bitmap's device-pixel scale.
+  const transform = ctx.getTransform();
+  const sx = ctx.canvas.width / surface.width;
+  const sy = ctx.canvas.height / surface.height;
+  if (Math.abs(transform.a - sx) > 0.00001 || Math.abs(transform.d - sy) > 0.00001 || transform.b || transform.c || transform.e || transform.f) {
+    text.setAttribute("transform", `matrix(${transform.a / sx} ${transform.b / sy} ${transform.c / sx} ${transform.d / sy} ${transform.e / sx} ${transform.f / sy})`);
+  }
+  surface.labels.append(text);
+  return text;
+}
+
 function canvasPoint(event, canvas) {
   const rect = canvas.getBoundingClientRect();
+  const { width, height } = plotSize(canvas);
   return {
-    x: ((event.clientX - rect.left) / rect.width) * canvas.width,
-    y: ((event.clientY - rect.top) / rect.height) * canvas.height,
+    x: ((event.clientX - rect.left) / rect.width) * width,
+    y: ((event.clientY - rect.top) / rect.height) * height,
   };
+}
+
+// Calibration uses a centered 720 × 560 plane. The full-body card clips that
+// plane on either axis, while the zoom dialog shows all of it.
+function visibleLandmarkArea(canvas) {
+  const { width, height } = canvas;
+  const frame = canvas.closest?.(".body-preview-row .canvas-stack");
+  let left = 0;
+  let top = 0;
+  if (frame) {
+    const plane = canvas.getBoundingClientRect();
+    if (plane.width > 0 && plane.height > 0) {
+      const clip = frame.getBoundingClientRect();
+      left = Math.max(0, (1 - clip.width / plane.width) * width / 2);
+      top = Math.max(0, (1 - clip.height / plane.height) * height / 2);
+    }
+  }
+  return { left, top, right: width - left, bottom: height - top };
+}
+
+function bodyMarkerUnit(canvas) {
+  return state.images.body && canvas.closest?.(".body-preview-row")
+    ? Math.min(1, 1 / plotDisplayScale(canvas)) : 1;
 }
 
 function nearestLandmark(point, mode = state.mode, maxDistance = 18) {
   let nearest = null;
   let nearestDistance = maxDistance;
+  let visible;
+  if (mode === "body" && els.bodyImageCanvas.closest?.(".body-preview-row")) {
+    visible = visibleLandmarkArea(els.bodyImageCanvas);
+    const unit = 1 / plotDisplayScale(els.bodyImageCanvas);
+    nearestDistance = clamp(maxDistance, 6 * unit, maxDistance * unit);
+  }
   for (const [key, landmark] of Object.entries(state.landmarks[mode])) {
     if (!landmark) continue;
     if (!isLandmarkVisible(mode, key)) continue;
+    if (visible && (landmark.x < visible.left || landmark.x > visible.right ||
+        landmark.y < visible.top || landmark.y > visible.bottom)) continue;
     const distance = dist(point, landmark);
     if (distance <= nearestDistance) {
       nearest = key;
@@ -1029,26 +1186,41 @@ function handleTractTuningKeyDown(event) {
   event.preventDefault();
 }
 
-function loadImage(file, target, shouldAnalyze = false) {
-  if (!file) return Promise.resolve(false);
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    const url = URL.createObjectURL(file);
-    img.onload = () => {
-      state.images[target] = img;
-      state.imageNames[target] = file.name || `${target}.png`;
-      state.imageFiles[target] = file;
-      URL.revokeObjectURL(url);
-      if (shouldAnalyze) analyze();
-      else referenceDesignChanged();
-      resolve(true);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error(`画像を読み込めませんでした: ${file.name || target}`));
-    };
-    img.src = url;
-  });
+let projectLoadRevision = 0;
+const imageLoadRevisions = { body: 0, face: 0, profile: 0 };
+
+async function decodeReferenceImage(file) {
+  const image = new Image();
+  const url = URL.createObjectURL(file);
+  try {
+    image.src = url;
+    await image.decode();
+    return image;
+  } catch {
+    throw new Error(`画像を読み込めませんでした: ${file.name}`);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function loadImage(file, target, shouldAnalyze = false) {
+  if (!file) return false;
+  projectLoadRevision++;
+  const request = ++imageLoadRevisions[target];
+  let image;
+  try {
+    image = await decodeReferenceImage(file);
+  } catch (error) {
+    if (request !== imageLoadRevisions[target]) return false;
+    throw error;
+  }
+  if (request !== imageLoadRevisions[target]) return false;
+  state.images[target] = image;
+  state.imageNames[target] = file.name || `${target}.png`;
+  state.imageFiles[target] = file;
+  if (shouldAnalyze) analyze();
+  else referenceDesignChanged();
+  return true;
 }
 
 function setMode(mode) {
@@ -1082,44 +1254,173 @@ function refreshLandmarkSelect() {
 }
 
 function drawImage(ctx, image, emptyLabel = null) {
-  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  clearPlot(ctx);
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   if (!image) {
+    const unit = 1 / plotDisplayScale(ctx.canvas);
+    ctx.save();
     ctx.fillStyle = "#606060";
     ctx.textAlign = "center";
-    ctx.font = "16px Segoe UI";
-    ctx.fillText(emptyLabel ?? (state.mode === "body" ? "低ポリシェーマ上で全身ランドマークを手動配置" : "頭頚部ランドマークを手動配置"), ctx.canvas.width / 2, ctx.canvas.height / 2);
+    const label = emptyLabel ?? "参照画像を読み込み";
+    ctx.font = plotFont(13 * unit);
+    const { left, right } = visibleLandmarkArea(ctx.canvas);
+    const fit = (right - left - 6 * unit) / ctx.measureText(label).width;
+    if (fit < 1) ctx.font = plotFont(13 * unit * fit);
+    ctx.textBaseline = "bottom";
+    drawPlotText(ctx, label, ctx.canvas.width / 2, ctx.canvas.height - 4 * unit);
+    ctx.restore();
     return;
   }
-  const scale = Math.min(ctx.canvas.width / image.width, ctx.canvas.height / image.height);
-  const width = image.width * scale;
-  const height = image.height * scale;
+  const sourceWidth = image.naturalWidth || image.width;
+  const sourceHeight = image.naturalHeight || image.height;
+  const scale = Math.min(ctx.canvas.width / sourceWidth, ctx.canvas.height / sourceHeight);
+  const width = sourceWidth * scale;
+  const height = sourceHeight * scale;
   const x = (ctx.canvas.width - width) / 2;
   const y = (ctx.canvas.height - height) / 2;
   ctx.drawImage(image, x, y, width, height);
 }
 
+function syncBodyImageLayer(image) {
+  const canvas = els.bodyImageCanvas;
+  const stack = canvas.parentElement;
+  if (!stack) return;
+  const previous = stack.querySelector(".body-native-image");
+  if (previous === image) return;
+  previous?.remove();
+  if (!image) {
+    stack.style.removeProperty("--body-plane-height");
+    return;
+  }
+  // The saved landmarks are on a 720 × 560 plane with the photo fitted inside.
+  // Scale that plane so its photo occupies the same full height as the preview.
+  const fit = Math.min(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
+  const calibratedPhotoHeight = image.naturalHeight * fit;
+  stack.style.setProperty("--body-plane-height", `${100 * canvas.height / calibratedPhotoHeight}%`);
+  image.classList.add("body-native-image");
+  image.alt = "";
+  image.draggable = false;
+  stack.prepend(image);
+}
+
+function placeLandmarkLabel(point, width, height, bounds, occupied, gap) {
+  // Look beside the point first, then try the nearest rows above and below it.
+  const left = point.x - gap - width;
+  const right = point.x + gap;
+  const sides = point.x < bounds.width / 2 ? [left, right] : [right, left];
+  sides.push(bounds.margin, bounds.width - width - bounds.margin);
+  let best;
+  let leastOverlap = Infinity;
+  const target = point.y - height / 2;
+  const rows = [target, bounds.top, bounds.bottom - height, ...occupied.flatMap(box => [box.y - height, box.bottom])];
+  rows.sort((a, b) => Math.abs(a - target) - Math.abs(b - target));
+  for (const row of rows) {
+    const y = clamp(row, bounds.top, bounds.bottom - height);
+    for (const side of sides) {
+      const x = clamp(side, bounds.margin, Math.max(bounds.margin, bounds.width - bounds.margin - width));
+      const box = { x, y, right: x + width, bottom: y + height };
+      const overlap = occupied.reduce((area, other) => area
+        + Math.max(0, Math.min(box.right, other.right) - Math.max(x, other.x))
+        * Math.max(0, Math.min(box.bottom, other.bottom) - Math.max(y, other.y)), 0);
+      if (overlap < 0.0001) return box;
+      if (overlap < leastOverlap) { best = box; leastOverlap = overlap; }
+    }
+  }
+  return best;
+}
+
+const compactLandmarkKeys = new WeakMap();
+
+function showLandmarkKey(canvas, entries, compact) {
+  let list = compactLandmarkKeys.get(canvas);
+  if (!compact || !entries.length) {
+    if (list) list.hidden = true;
+    return;
+  }
+  if (!list) {
+    list = document.createElement("ol");
+    list.className = "landmark-label-key";
+    list.setAttribute("aria-label", "参照点番号と点名");
+    compactLandmarkKeys.set(canvas, list);
+  }
+  const stack = canvas.closest(".canvas-stack");
+  if (stack.nextElementSibling !== list) stack.after(list);
+  list.hidden = false;
+  const signature = JSON.stringify(entries.map(([key]) => key));
+  if (list.dataset.keys === signature) return;
+  list.dataset.keys = signature;
+  list.replaceChildren(...entries.map(([key], index) => {
+    const item = document.createElement("li");
+    const number = document.createElement("span");
+    number.textContent = index + 1;
+    item.append(number, labels[key] ?? key);
+    return item;
+  }));
+}
+
 function drawLandmarks(ctx, mode = state.mode, dragState = state.drag) {
-  const points = state.landmarks[mode];
+  const visible = visibleLandmarkArea(ctx.canvas);
+  const entries = Object.entries(state.landmarks[mode]).filter(([key, point]) =>
+    point && isLandmarkVisible(mode, key) && point.x >= visible.left && point.x <= visible.right &&
+    point.y >= visible.top && point.y <= visible.bottom);
+  const unit = 1 / plotDisplayScale(ctx.canvas);
+  const compact = (visible.right - visible.left) / unit < 225 && !ctx.canvas.closest?.("#sourceZoom");
+  showLandmarkKey(ctx.canvas, entries, compact);
+  if (!entries.length) return;
+  const fontSize = clamp(12, 11 * unit, 15 * unit);
+  const lineHeight = fontSize * 1.45 + unit;
+  const markerUnit = bodyMarkerUnit(ctx.canvas);
+  const radius = Math.max(5 * markerUnit, 2.5 * unit);
+  const bounds = { width: ctx.canvas.width, top: visible.top + 2 * unit, margin: visible.left + 3 * unit,
+    bottom: visible.bottom - (state.images[mode] ? 2 : 24) * unit };
+  const occupied = entries.map(([, p]) => ({
+    x: p.x - radius, y: p.y - radius, right: p.x + radius, bottom: p.y + radius,
+  }));
   ctx.save();
-  ctx.font = "12px Segoe UI";
+  const cursor = mode === "profile" ? state.profileCursor : cursorForMode(mode);
+  if (cursor?.target && isLandmarkVisible(mode, cursor.target)) {
+    ctx.font = plotFont(13 * unit);
+    const hudWidth = ctx.measureText(labels[cursor.target] ?? cursor.target).width + 20 * unit;
+    occupied.push({ x: visible.right - hudWidth, y: visible.top, right: visible.right, bottom: visible.top + 28 * unit });
+  }
+  ctx.font = plotFont(fontSize);
   ctx.textBaseline = "middle";
-  for (const [key, point] of Object.entries(points)) {
-    if (!point) continue;
-    if (!isLandmarkVisible(mode, key)) continue;
+  ctx.textAlign = "left";
+  ctx.globalAlpha = dragState ? 0.22 : 1;
+  for (const [index, [key, point]] of entries.entries()) {
     if (dragState?.mode === mode && dragState.key === key) continue;
-    ctx.globalAlpha = dragState ? 0.22 : 1;
     const style = landmarkStyle(mode, key);
+    const label = compact ? String(index + 1) : labels[key] ?? key;
+    const box = placeLandmarkLabel(point, ctx.measureText(label).width + 2 * unit, lineHeight,
+      bounds, occupied, radius + 3 * unit);
+    occupied.push(box);
+    const endX = clamp(point.x, box.x, box.right);
+    const endY = clamp(point.y, box.y, box.bottom);
+    if (Math.hypot(endX - point.x, endY - point.y) > radius + 4 * unit) {
+      ctx.strokeStyle = style.text;
+      ctx.lineWidth = unit;
+      ctx.beginPath();
+      ctx.moveTo(point.x, point.y);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+    }
     ctx.beginPath();
-    ctx.arc(point.x, point.y, 5, 0, Math.PI * 2);
+    ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
     ctx.fillStyle = style.fill;
     ctx.fill();
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2 * markerUnit;
     ctx.strokeStyle = style.stroke;
     ctx.stroke();
     ctx.fillStyle = style.text;
-    ctx.fillText(labels[key] ?? key, point.x + 8, point.y);
+    const text = drawPlotText(ctx, label, box.x + unit, box.y + lineHeight / 2);
+    // A light outline keeps the label legible on dark as well as light reference images.
+    if (text) {
+      text.setAttribute("paint-order", "stroke");
+      text.setAttribute("stroke", "rgba(255,255,255,0.9)");
+      text.setAttribute("stroke-width", 2.5 * unit);
+      text.setAttribute("stroke-linejoin", "round");
+    }
   }
   ctx.restore();
 }
@@ -1129,17 +1430,19 @@ function drawCursorGuide(ctx, mode = state.mode, dragState = state.drag, cursorS
   if (!point) return;
   const visibleTarget = cursorState.target && isLandmarkVisible(mode, cursorState.target) ? cursorState.target : null;
   const targetPoint = visibleTarget ? state.landmarks[mode][visibleTarget] : null;
-  const x = point.x;
-  const y = point.y;
+  const unit = bodyMarkerUnit(ctx.canvas);
+  const x = point.x / unit;
+  const y = point.y / unit;
   const active = Boolean(dragState || targetPoint);
   ctx.save();
+  if (unit !== 1) ctx.scale(unit, unit);
   ctx.strokeStyle = "rgba(70,130,180,0.48)";
   ctx.lineWidth = 0.75;
   ctx.beginPath();
   ctx.moveTo(0, y);
-  ctx.lineTo(ctx.canvas.width, y);
+  ctx.lineTo(ctx.canvas.width / unit, y);
   ctx.moveTo(x, 0);
-  ctx.lineTo(x, ctx.canvas.height);
+  ctx.lineTo(x, ctx.canvas.height / unit);
   ctx.stroke();
   ctx.lineCap = "square";
   ctx.lineWidth = 1;
@@ -1179,24 +1482,25 @@ function drawCursorGuide(ctx, mode = state.mode, dragState = state.drag, cursorS
   ctx.beginPath();
   ctx.arc(x, y, 1, 0, Math.PI * 2);
   ctx.fill();
-
+  ctx.restore();
   if (visibleTarget) {
     drawCursorHud(ctx, visibleTarget);
   }
-  ctx.restore();
 }
 
 function drawCursorHud(ctx, key) {
   const label = labels[key] ?? key;
+  const unit = 1 / plotDisplayScale(ctx.canvas);
   ctx.save();
-  ctx.font = "13px Segoe UI";
-  ctx.textBaseline = "top";
-  const padX = 9;
-  const padY = 6;
+  ctx.font = plotFont(13 * unit);
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  const padX = 6 * unit;
   const width = Math.ceil(ctx.measureText(label).width + padX * 2);
-  const height = 25;
-  const x = ctx.canvas.width - width - 10;
-  const y = 10;
+  const height = 22 * unit;
+  const visible = visibleLandmarkArea(ctx.canvas);
+  const x = Math.max(visible.left, visible.right - width - 4 * unit);
+  const y = visible.top + 4 * unit;
   ctx.fillStyle = "rgba(255, 253, 248, 0.9)";
   ctx.strokeStyle = "rgba(35, 107, 91, 0.42)";
   ctx.lineWidth = 1;
@@ -1204,7 +1508,7 @@ function drawCursorHud(ctx, key) {
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = "#24545a";
-  ctx.fillText(label, x + padX, y + padY - 1);
+  drawPlotText(ctx, label, x + padX, y + height / 2);
   ctx.restore();
 }
 
@@ -1224,7 +1528,7 @@ function roundedRectPath(ctx, x, y, width, height, radius) {
 }
 
 function drawBodyModel(ctx) {
-  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  clearPlot(ctx);
   const c = state.constraints;
   const f = state.features;
   const body = state.landmarks.body;
@@ -1306,10 +1610,10 @@ function drawBodyModel(ctx) {
   limb(ctx, rightKnee.x, rightKnee.y, rightFoot.x, rightFoot.y, Math.max(10, pelvisW * 0.13));
 
   ctx.fillStyle = "#24545a";
-  ctx.font = "12px Segoe UI";
+  ctx.font = plotFont(12);
   ctx.textAlign = "left";
-  ctx.fillText(`VTL ${format(c.vocal_tract_length_cm?.center, 1)} cm`, 18, 24);
-  ctx.fillText(`開放率 ${format(c.glottal_open_quotient?.center, 2)}`, 18, 42);
+  drawPlotText(ctx, `VTL ${format(c.vocal_tract_length_cm?.center, 1)} cm`, 18, 24);
+  drawPlotText(ctx, `開放率 ${format(c.glottal_open_quotient?.center, 2)}`, 18, 42);
   ctx.restore();
 }
 
@@ -1823,7 +2127,7 @@ function drawHondaGuides(ctx, geometry) {
 
 function drawGuideLabel(ctx, text, x, y) {
   ctx.save();
-  ctx.font = "11px Segoe UI";
+  ctx.font = plotFont(12);
   ctx.textBaseline = "middle";
   const width = Math.ceil(ctx.measureText(text).width + 10);
   roundedRectPath(ctx, x - width / 2, y - 10, width, 20, 5);
@@ -1831,12 +2135,12 @@ function drawGuideLabel(ctx, text, x, y) {
   ctx.fill();
   ctx.fillStyle = "#4b535a";
   ctx.textAlign = "center";
-  ctx.fillText(text, x, y + 0.5);
+  drawPlotText(ctx, text, x, y + 0.5);
   ctx.restore();
 }
 
 function drawVocalTractOverlay(ctx, geometry) {
-  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  clearPlot(ctx);
   if (!geometry) return;
   const showTract = Boolean(els.profileShowVocalTract?.checked);
   const showArticulationGuides = Boolean(els.profileShowArticulationLandmarks?.checked);
@@ -1844,36 +2148,9 @@ function drawVocalTractOverlay(ctx, geometry) {
   ctx.save();
   ctx.lineJoin = "round";
   if (showTract) {
-  for (let index = 0; index < geometry.sections.length - 1; index++) {
-    const current = geometry.sections[index];
-    const next = geometry.sections[index + 1];
-    ctx.fillStyle = regionForPosition(current.position).color;
-    ctx.beginPath();
-    ctx.moveTo(current.upper.x, current.upper.y);
-    ctx.lineTo(next.upper.x, next.upper.y);
-    ctx.lineTo(next.lower.x, next.lower.y);
-    ctx.lineTo(current.lower.x, current.lower.y);
-    ctx.closePath();
-    ctx.fill();
-  }
-  ctx.strokeStyle = "rgba(22, 72, 61, 0.9)";
-  ctx.lineWidth = 2;
-  for (const side of ["upper", "lower"]) {
-    ctx.beginPath();
-    geometry.sections.forEach((section, index) => {
-      const point = section[side];
-      if (index === 0) ctx.moveTo(point.x, point.y);
-      else ctx.lineTo(point.x, point.y);
-    });
-    ctx.stroke();
-  }
-  ctx.setLineDash([4, 5]);
-  ctx.strokeStyle = "rgba(22, 72, 61, 0.54)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  geometry.sections.forEach((section, index) => index ? ctx.lineTo(section.center.x, section.center.y) : ctx.moveTo(section.center.x, section.center.y));
-  ctx.stroke();
-  ctx.setLineDash([]);
+  drawTubeContours(ctx, geometry.sections, {
+    outline: "rgba(22, 72, 61, 0.9)", lineWidth: 2, fillRegions: true, centerline: "rgba(22, 72, 61, 0.54)",
+  });
   geometry.sections.forEach((section, index) => {
     if (index % 6 !== 0 && index !== geometry.sections.length - 1) return;
     ctx.strokeStyle = "rgba(255, 253, 248, 0.8)";
@@ -1890,32 +2167,66 @@ function drawVocalTractOverlay(ctx, geometry) {
   roundedRectPath(ctx, 12, 12, 188, 48, 6);
   ctx.fill();
   ctx.fillStyle = "#24545a";
-  ctx.font = "12px Segoe UI";
-  ctx.fillText(`2.5D声道 ${format(geometry.vocal_tract_length_cm, 1)} cm`, 22, 31);
+  ctx.font = plotFont(12);
+  drawPlotText(ctx, `2.5D声道 ${format(geometry.vocal_tract_length_cm, 1)} cm`, 22, 31);
   ctx.fillStyle = "#626970";
-  ctx.fillText("側面高 + 正面幅 + 断面形状", 22, 49);
+  drawPlotText(ctx, "側面高 + 正面幅 + 断面形状", 22, 49);
   }
   ctx.restore();
 }
 
 function drawTractProfile(geometry = state.vocalTractGeometry) {
-  drawTractProfileCanvas(els.tractProfileCanvas, geometry, "detail", true);
+  return drawTractProfileCanvas(els.tractProfileCanvas, geometry, "detail", true);
 }
 
 function drawPhysicalAreaProfile(geometry = state.vocalTractGeometry) {
   drawTractProfileCanvas(els.physicalAreaCanvas, geometry, "physical", false);
 }
 
+function drawCardLegend(ctx, items, width) {
+  ctx.save();
+  ctx.font = plotFont(12);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  let x = 8;
+  let y = 12;
+  for (const [label, color] of items) {
+    const itemWidth = 16 + ctx.measureText(label).width;
+    if (x > 8 && x + itemWidth > width - 6) {
+      x = 8;
+      y += 16;
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 11, y);
+    ctx.stroke();
+    ctx.fillStyle = "#bdc8d4";
+    drawPlotText(ctx, label, x + 16, y);
+    x += itemWidth + 12;
+  }
+  ctx.restore();
+  return y + 7;
+}
+
 function drawTractProfileCanvas(canvas, geometry, surface = "detail", shouldRenderSummary = false) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const width = canvas.width;
-  const height = canvas.height;
-  ctx.clearRect(0, 0, width, height);
+  const { width, height } = plotSize(canvas);
+  clearPlot(ctx);
   ctx.fillStyle = "#191c22";
   ctx.fillRect(0, 0, width, height);
   if (!geometry?.sections?.length) return;
-  const plot = { left: 46, right: width - 18, top: 30, bottom: height - 40 };
+  const legend = [
+    ["母音断面積 cm²", "#b098e8"],
+    ["母音横幅 cm", "#68a7e3"],
+    ["側面径 cm", "#65bdbb"],
+  ];
+  const card = plotSurfaces.get(canvas)?.isCard;
+  const plot = card
+    ? { left: 33, right: width - 15, top: drawCardLegend(ctx, legend, width) + 22, bottom: height - 26 }
+    : { left: 46, right: width - 18, top: 30, bottom: height - 40 };
   const sections = geometry.sections;
   const vowel = selectedVowel();
   const areaFunction = buildTubeAreaFunction(geometry, vowel, currentOutputSampleRate());
@@ -1940,9 +2251,9 @@ function drawTractProfileCanvas(canvas, geometry, surface = "detail", shouldRend
     ctx.fillStyle = region.color;
     ctx.fillRect(xAt(region.start), plot.top, xAt(Math.min(1, region.end)) - xAt(region.start), plot.bottom - plot.top);
     ctx.fillStyle = "#bdc8d4";
-    ctx.font = "11px Segoe UI";
+    ctx.font = chartFont(ctx, card ? 12 : 13);
     ctx.textAlign = "center";
-    ctx.fillText(region.label, (xAt(region.start) + xAt(Math.min(1, region.end))) / 2, 19);
+    drawPlotText(ctx, region.label, (xAt(region.start) + xAt(Math.min(1, region.end))) / 2, card ? plot.top - 9 : 19);
   }
   ctx.strokeStyle = "#3b4452";
   ctx.lineWidth = 1;
@@ -1953,10 +2264,11 @@ function drawTractProfileCanvas(canvas, geometry, surface = "detail", shouldRend
   ctx.stroke();
   ctx.fillStyle = "#a5afbd";
   ctx.textAlign = "right";
-  for (let tick = 0; tick <= 4; tick++) {
-    const value = maxValue * tick / 4;
+  const divisions = card ? clamp(Math.floor((plot.bottom - plot.top) / 21), 1, 4) : 4;
+  for (let tick = 0; tick <= divisions; tick++) {
+    const value = maxValue * tick / divisions;
     const y = yAt(value);
-    ctx.fillText(value.toFixed(1), plot.left - 7, y + 4);
+    drawPlotText(ctx, value.toFixed(1), plot.left - 7, y + 4);
     ctx.strokeStyle = "rgba(107,125,148,0.24)";
     ctx.beginPath();
     ctx.moveTo(plot.left, y);
@@ -1964,49 +2276,44 @@ function drawTractProfileCanvas(canvas, geometry, surface = "detail", shouldRend
     ctx.stroke();
   }
   drawProfileLine(ctx, sections, "area_cm2", "rgba(138,84,47,0.32)", xAt, yAt, 1.5);
-  drawProfileLine(ctx, vowelSections, "vowel_area_cm2", "#b098e8", xAt, yAt, 3);
+  const areaCurve = drawProfileLine(ctx, vowelSections, "vowel_area_cm2", "#b098e8", xAt, yAt, 3);
   drawProfileLine(ctx, sections, "frontal_width_cm", "rgba(54,100,140,0.30)", xAt, yAt, 1.5);
-  drawProfileLine(ctx, vowelSections, "vowel_width_cm", "#68a7e3", xAt, yAt, 2.5);
+  const widthCurve = drawProfileLine(ctx, vowelSections, "vowel_width_cm", "#68a7e3", xAt, yAt, 2.5);
   drawProfileLine(ctx, sections, "sagittal_diameter_cm", "#65bdbb", xAt, yAt, 2);
-  drawAreaTuningHandles(ctx, areaFunction, xAt, yAt);
+  drawAreaTuningHandles(ctx, vowel, state.tractEditMode === "width" ? widthCurve : areaCurve, xAt, yAt);
   ctx.textAlign = "center";
   ctx.fillStyle = "#a5afbd";
-  ctx.fillText(`声門からの距離 0 - ${format(geometry.vocal_tract_length_cm, 1)} cm`, (plot.left + plot.right) / 2, height - 12);
-  drawChartLegend(ctx, [
-    ["母音断面積 cm²", "#b098e8"],
-    ["母音横幅 cm", "#68a7e3"],
-    ["側面径 cm", "#65bdbb"],
-  ], plot.right - 290, plot.top + 12);
+  drawPlotText(ctx, `声門からの距離 0 - ${format(geometry.vocal_tract_length_cm, 1)} cm`, (plot.left + plot.right) / 2, height - (card ? 7 : 12));
+  if (!card) drawChartLegend(ctx, legend, plot.right - 290, plot.top + 12);
   if (shouldRenderSummary) {
     renderTractRegionSummary(geometry.region_summary, geometry.honda_articulatory_space, geometry.side_branch_guides);
   }
+  return areaFunction;
 }
 
-function drawAreaTuningHandles(ctx, areaFunction, xAt, yAt) {
+function drawAreaTuningHandles(ctx, vowel, curve, xAt, yAt) {
   const mode = state.tractEditMode === "width" ? "width" : "area";
   const points = mode === "width"
-    ? normalizedWidthTuningPoints(areaFunction.vowel_shape)
-    : normalizedAreaTuningPoints(areaFunction.vowel_shape);
-  const values = mode === "width"
-    ? areaFunction.cross_sections_2_5d.map((section) => section.coronal_width_cm)
-    : areaFunction.areas_cm2;
+    ? normalizedWidthTuningPoints(vowel)
+    : normalizedAreaTuningPoints(vowel);
   const color = mode === "width" ? "#68a7e3" : "#b098e8";
+  const radius = clamp((xAt(1) - xAt(0)) / (points.length - 1) * 0.32, 2.5, 6.5);
   ctx.save();
   for (let index = 0; index < points.length; index++) {
     const point = points[index];
-    const value = areaAtPositionFromArray(values, point.position);
+    const value = profileSplineValue(curve, point.position);
     const x = xAt(point.position);
     const y = yAt(value);
     ctx.fillStyle = Math.abs(point.gain - 1) > 0.0001 ? "#e48b91" : "#191c22";
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.arc(x, y, 6.5, 0, Math.PI * 2);
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     const selected = state.selectedTractTuningHandle;
     if ((state.areaTuningDrag?.handleIndex === index && state.areaTuningDrag?.mode === mode)
-      || (selected?.handleIndex === index && selected?.mode === mode && selected?.vowel === areaFunction.vowel_shape)) {
+      || (selected?.handleIndex === index && selected?.mode === mode && selected?.vowel === vowel)) {
       ctx.strokeStyle = "rgba(185,71,47,0.35)";
       ctx.beginPath();
       ctx.moveTo(x, y - 15);
@@ -2021,47 +2328,42 @@ function drawAreaTuningHandles(ctx, areaFunction, xAt, yAt) {
 
 function areaAtPositionFromArray(areas, position) {
   if (!areas?.length) return 1;
-  if (areas.length === 1) return areas[0];
-  const scaled = clamp(position, 0, 1) * (areas.length - 1);
-  const leftIndex = Math.floor(scaled);
-  const rightIndex = Math.min(areas.length - 1, leftIndex + 1);
-  const t = scaled - leftIndex;
-  return areas[leftIndex] + (areas[rightIndex] - areas[leftIndex]) * t;
-}
-
-function drawTractCrossSectionProfile(geometry = state.vocalTractGeometry, vowel = selectedVowel()) {
-  drawTractCrossSectionProfileCanvas(els.tractCrossSectionCanvas, geometry, vowel);
+  return profileSplineValue(sampledProfileSpline(areas), position);
 }
 
 function drawPhysicalCrossSectionProfile(geometry = state.vocalTractGeometry, vowel = selectedVowel()) {
   drawTractCrossSectionProfileCanvas(els.physicalCrossSectionCanvas, geometry, vowel);
 }
 
-function drawTractCrossSectionProfileCanvas(canvas, geometry, vowel) {
+function drawTractCrossSectionProfileCanvas(canvas, geometry, vowel, areaFunction) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const width = canvas.width;
-  const height = canvas.height;
-  ctx.clearRect(0, 0, width, height);
+  const { width, height } = plotSize(canvas);
+  clearPlot(ctx);
   ctx.fillStyle = "#16191f";
   ctx.fillRect(0, 0, width, height);
   if (!geometry?.sections?.length) return;
-  const areaFunction = buildTubeAreaFunction(geometry, vowel, currentOutputSampleRate());
+  areaFunction ??= buildTubeAreaFunction(geometry, vowel, currentOutputSampleRate());
   const crossSections = areaFunction.cross_sections_2_5d ?? [];
   const positions = [0.16, 0.42, 0.7, 0.92];
   const maxDimension = Math.max(2.8, ...crossSections.flatMap((section) => [section.sagittal_height_cm, section.coronal_width_cm]));
   const cellWidth = width / positions.length;
-  const verticalScale = Math.min((cellWidth - 42) / maxDimension, (height - 86) / maxDimension);
+  const card = canvas === els.physicalCrossSectionCanvas;
+  const splitDimensions = card && cellWidth < 104;
+  const diagramBottom = height - (splitDimensions ? 52 : 36);
+  const verticalScale = card
+    ? Math.min(cellWidth - 12, diagramBottom - 24) / maxDimension
+    : Math.min((cellWidth - 42) / maxDimension, (height - 86) / maxDimension);
   ctx.fillStyle = "#a8d2d9";
-  ctx.font = "12px Segoe UI";
+  ctx.font = chartFont(ctx);
   ctx.textAlign = "left";
-  ctx.fillText(`/${vowel}/ 2.5D cross-sections`, 14, 20);
+  if (!card) drawPlotText(ctx, `/${vowel}/ 2.5D cross-sections`, 14, 20);
   positions.forEach((position, slot) => {
     const index = clamp(Math.round(position * (crossSections.length - 1)), 0, Math.max(0, crossSections.length - 1));
     const section = crossSections[index];
     if (!section) return;
     const cx = cellWidth * (slot + 0.5);
-    const cy = height * 0.53;
+    const cy = card ? (24 + diagramBottom) / 2 : height * 0.53;
     const radiusX = Math.max(5, section.coronal_width_cm * verticalScale / 2);
     const radiusY = Math.max(5, section.sagittal_height_cm * verticalScale / 2);
     const region = regionForPosition(section.position);
@@ -2083,39 +2385,62 @@ function drawTractCrossSectionProfileCanvas(canvas, geometry, vowel) {
       }
     }
     ctx.fillStyle = "#bdc8d4";
-    ctx.font = "11px Segoe UI";
+    ctx.font = chartFont(ctx, card ? 12 : 13);
     ctx.textAlign = "center";
-    ctx.fillText(region.label, cx, 42);
-    ctx.fillText(`${(section.position * geometry.vocal_tract_length_cm).toFixed(1)} cm`, cx, height - 35);
-    ctx.fillText(`H ${section.sagittal_height_cm.toFixed(2)}  W ${section.coronal_width_cm.toFixed(2)}`, cx, height - 18);
+    drawPlotText(ctx, region.label, cx, card ? 16 : 42);
+    const hLabel = `H ${section.sagittal_height_cm.toFixed(2)}`;
+    const wLabel = `W ${section.coronal_width_cm.toFixed(2)}`;
+    drawPlotText(ctx, `${(section.position * geometry.vocal_tract_length_cm).toFixed(1)} cm`, cx, card ? diagramBottom + 13 : height - 35);
+    if (splitDimensions) {
+      drawPlotText(ctx, hLabel, cx, height - 23);
+      drawPlotText(ctx, wLabel, cx, height - 7);
+    } else {
+      drawPlotText(ctx, `${hLabel}  ${wLabel}`, cx, height - (card ? 7 : 18));
+    }
   });
+  if (card) return;
   ctx.textAlign = "left";
   ctx.fillStyle = "#a5afbd";
-  ctx.font = "10px Segoe UI";
-  ctx.fillText("幅・高さは水力損失へ反映。紫の側方流路分離は将来の多流路モデル用。", 14, height - 4);
+  ctx.font = chartFont(ctx);
+  drawPlotText(ctx, "幅・高さは水力損失へ反映。紫の側方流路分離は将来の多流路モデル用。", 14, height - 4);
 }
 
 function drawPhysicalModelWorkspace(geometry = state.vocalTractGeometry) {
   if (state.activeTab !== "physicalModelTab" || !geometry?.sections?.length) return;
   const vowel = selectedVowel();
   const areaFunction = buildTubeAreaFunction(geometry, vowel, currentOutputSampleRate());
-  const transfer = currentPhysicalTransferAnalysis(geometry, vowel, areaFunction);
+  const transferPending = Boolean(liveVowelSession?.transferTimer);
+  const transfer = transferPending ? null : currentPhysicalTransferAnalysis(geometry, vowel, areaFunction);
   drawPhysicalSagittalModel(geometry, areaFunction);
   drawPhysicalAreaProfile(geometry);
-  drawPhysicalTransferChart(transfer);
-  drawPhysicalStageSpectrumChart(transfer, state.lastPhysicalSynthesisDiagnostic);
+  if (!transferPending) {
+    drawPhysicalTransferChart(transfer);
+    drawPhysicalStageSpectrumChart(transfer, state.lastPhysicalSynthesisDiagnostic);
+  }
   drawPhysicalGlottalSource();
   drawPhysicalCrossSectionProfile(geometry, vowel);
   renderPhysicalModelReadouts(geometry, areaFunction, transfer);
+  if (transferPending) els.physicalResonanceSummary.textContent = "調整後に伝達特性を更新";
 }
 
-function drawPhysicalSagittalModel(geometry, areaFunction) {
-  const canvas = els.physicalSagittalCanvas;
+function drawVowelModelWorkspace(geometry = state.vocalTractGeometry) {
+  const areaFunction = drawTractProfile(geometry);
+  const vowel = selectedVowel();
+  drawTractCrossSectionProfileCanvas(els.tractCrossSectionCanvas, geometry, vowel, areaFunction);
+  if (state.activeTab !== "vowelTab" || !areaFunction) return;
+  drawPhysicalSagittalModel(geometry, areaFunction, els.vowelSagittalCanvas);
+  if (window.CVD_FORMANTS) {
+    const pending = state.areaTuningDrag || liveVowelSession?.transferTimer;
+    const transfer = pending ? null : currentPhysicalTransferAnalysis(geometry, vowel, areaFunction);
+    window.CVD_FORMANTS.update(geometry, vowel, areaFunction, transfer);
+  }
+}
+
+function drawPhysicalSagittalModel(geometry, areaFunction, canvas = els.physicalSagittalCanvas) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const width = canvas.width;
-  const height = canvas.height;
-  ctx.clearRect(0, 0, width, height);
+  const { width, height } = plotSize(canvas);
+  clearPlot(ctx);
   ctx.fillStyle = "#16191f";
   ctx.fillRect(0, 0, width, height);
   ctx.strokeStyle = "rgba(107,125,148,0.15)";
@@ -2135,9 +2460,19 @@ function drawPhysicalSagittalModel(geometry, areaFunction) {
 
   const sourceWidth = els.profileImageCanvas?.width || 720;
   const sourceHeight = els.profileImageCanvas?.height || 560;
-  const scale = Math.min((width - 36) / sourceWidth, (height - 34) / sourceHeight);
-  const offsetX = (width - sourceWidth * scale) / 2;
-  const offsetY = (height - sourceHeight * scale) / 2;
+  const preview = canvas === els.vowelSagittalCanvas;
+  let scale = Math.min((width - 36) / sourceWidth, (height - 34) / sourceHeight);
+  let offsetX = (width - sourceWidth * scale) / 2;
+  let offsetY = (height - sourceHeight * scale) / 2;
+  if (preview) {
+    // Fit the head and neck to the smaller portrait card using the applied landmarks.
+    const points = Object.values(resolvedProfilePoints()).filter(finitePoint);
+    const xs = points.map(point => point.x), ys = points.map(point => point.y);
+    const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+    scale = Math.min((width - 28) / Math.max(1, right - left + 22), (height - 76) / Math.max(1, bottom - top + 22));
+    offsetX = width / 2 - (left + right) / 2 * scale;
+    offsetY = (height + 48) / 2 - (top + bottom) / 2 * scale;
+  }
   ctx.save();
   ctx.translate(offsetX, offsetY);
   ctx.scale(scale, scale);
@@ -2151,15 +2486,15 @@ function drawPhysicalSagittalModel(geometry, areaFunction) {
   ctx.restore();
 
   ctx.fillStyle = "rgba(27,32,40,0.94)";
-  roundedRectPath(ctx, 12, 12, 240, 50, 6);
+  roundedRectPath(ctx, 12, 12, Math.min(240, width - 24), 50, 6);
   ctx.fill();
   ctx.fillStyle = "#a8d2d9";
-  ctx.font = "12px Segoe UI";
+  ctx.font = chartFont(ctx);
   ctx.textAlign = "left";
-  ctx.fillText(`/${areaFunction.vowel_shape}/ 等価2.5D声道`, 22, 32);
+  drawPlotText(ctx, `/${areaFunction.vowel_shape}/ 等価2.5D声道`, 22, 32);
   ctx.fillStyle = "#a5afbd";
-  ctx.fillText("実線: 母音形状  破線: 安静形態", 22, 50);
-  window.CVD_WORKSPACE?.drawInternalCursor(ctx);
+  drawPlotText(ctx, "実線: 母音形状  破線: 安静形態", 22, 50);
+  if (!preview) window.CVD_WORKSPACE?.drawInternalCursor(ctx);
 }
 
 function drawPhysicalExternalProfile(ctx) {
@@ -2192,7 +2527,7 @@ function drawPhysicalExternalProfile(ctx) {
     ctx.stroke();
   }
   const baseKeys = ["profile_vertex", "profile_nasion", "profile_nose_tip", "profile_lip", "profile_chin", "profile_hyoid", "profile_larynx"];
-  ctx.font = "10px Segoe UI";
+  ctx.font = chartFont(ctx);
   ctx.textAlign = "left";
   for (const key of baseKeys) {
     if (window.CVD_WORKSPACE?.isInternalPoint(key)) continue;
@@ -2269,9 +2604,9 @@ function drawPhysicalSideBranchGuides(ctx, geometry) {
 
 function drawPhysicalEquivalentTube(ctx, geometry, areaFunction) {
   const sections = geometry.sections;
-  const vowelSagittalHeights = areaFunction.cross_sections_2_5d.map((section) => section.sagittal_height_cm);
+  const heightCurve = sampledProfileSpline(areaFunction.cross_sections_2_5d.map(section => section.sagittal_height_cm));
   const vowelSections = sections.map((section) => {
-    const vowelSagittalHeight = areaAtPositionFromArray(vowelSagittalHeights, section.position);
+    const vowelSagittalHeight = profileSplineValue(heightCurve, section.position);
     const sagittalGain = clamp(
       vowelSagittalHeight / Math.max(0.08, section.sagittal_diameter_cm),
       0.22,
@@ -2286,42 +2621,59 @@ function drawPhysicalEquivalentTube(ctx, geometry, areaFunction) {
     };
   });
 
-  ctx.strokeStyle = "rgba(170,189,208,0.46)";
-  ctx.lineWidth = 1.4;
-  ctx.setLineDash([5, 5]);
-  for (const side of ["upper", "lower"]) {
-    ctx.beginPath();
-    sections.forEach((section, index) => index ? ctx.lineTo(section[side].x, section[side].y) : ctx.moveTo(section[side].x, section[side].y));
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
+  drawTubeContours(ctx, sections, { outline: "rgba(170,189,208,0.46)", lineWidth: 1.4, dash: [5, 5] });
+  drawTubeContours(ctx, vowelSections, {
+    outline: "rgba(54,100,140,0.95)", lineWidth: 2.3, fillRegions: true, centerline: "rgba(54,100,140,0.62)",
+  });
+}
 
-  for (let index = 0; index < vowelSections.length - 1; index++) {
-    const current = vowelSections[index];
-    const next = vowelSections[index + 1];
-    ctx.fillStyle = regionForPosition(current.position).color;
-    ctx.beginPath();
-    ctx.moveTo(current.upper.x, current.upper.y);
-    ctx.lineTo(next.upper.x, next.upper.y);
-    ctx.lineTo(next.lower.x, next.lower.y);
-    ctx.lineTo(current.lower.x, current.lower.y);
-    ctx.closePath();
-    ctx.fill();
+function drawTubeContours(ctx, sections, { outline, lineWidth, fillRegions, centerline, dash = [] }) {
+  if (!sections.length) return;
+  function contour(side) {
+    // Both canvas coordinates are functions of distance along the tract, including on a bend.
+    const x = profileSpline(sections, section => section[side].x);
+    const y = profileSpline(sections, section => section[side].y);
+    return x.map((knot, i) => ({
+      x: knot.value, y: y[i].value,
+      beforeX: knot.before, beforeY: y[i].before, afterX: knot.after, afterY: y[i].after,
+    }));
   }
-  ctx.strokeStyle = "rgba(54,100,140,0.95)";
-  ctx.lineWidth = 2.3;
-  for (const side of ["upper", "lower"]) {
+  function appendSegment(from, to) {
+    ctx.bezierCurveTo(from.afterX, from.afterY, to.beforeX, to.beforeY, to.x, to.y);
+  }
+  function stroke(curve) {
     ctx.beginPath();
-    vowelSections.forEach((section, index) => index ? ctx.lineTo(section[side].x, section[side].y) : ctx.moveTo(section[side].x, section[side].y));
+    ctx.moveTo(curve[0].x, curve[0].y);
+    for (let i = 1; i < curve.length; i++) appendSegment(curve[i - 1], curve[i]);
     ctx.stroke();
   }
-  ctx.strokeStyle = "rgba(54,100,140,0.62)";
-  ctx.lineWidth = 1;
-  ctx.setLineDash([4, 5]);
-  ctx.beginPath();
-  vowelSections.forEach((section, index) => index ? ctx.lineTo(section.center.x, section.center.y) : ctx.moveTo(section.center.x, section.center.y));
-  ctx.stroke();
-  ctx.setLineDash([]);
+  const upper = contour("upper"), lower = contour("lower");
+  ctx.save();
+  if (fillRegions) {
+    for (let i = 1; i < sections.length; i++) {
+      ctx.fillStyle = regionForPosition(sections[i - 1].position).color;
+      ctx.beginPath();
+      ctx.moveTo(upper[i - 1].x, upper[i - 1].y);
+      appendSegment(upper[i - 1], upper[i]);
+      ctx.lineTo(lower[i].x, lower[i].y);
+      const back = lower[i - 1];
+      ctx.bezierCurveTo(lower[i].beforeX, lower[i].beforeY, back.afterX, back.afterY, back.x, back.y);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.strokeStyle = outline;
+  ctx.lineWidth = lineWidth;
+  ctx.setLineDash(dash);
+  stroke(upper);
+  stroke(lower);
+  if (centerline) {
+    ctx.strokeStyle = centerline;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 5]);
+    stroke(contour("center"));
+  }
+  ctx.restore();
 }
 
 function physicalTransferSignature(geometry, vowel, areaFunction) {
@@ -2368,43 +2720,73 @@ function currentPhysicalTransferAnalysis(geometry, vowel, areaFunction) {
   return analysis;
 }
 
+function drawFrequencyAxis(ctx, plot, maximumFrequency) {
+  ctx.textAlign = "center";
+  const baseStep = maximumFrequency > 6000 ? 2000 : 1000;
+  const tickCount = Math.max(1, Math.floor((plot.right - plot.left) / 30));
+  const step = baseStep * Math.ceil(maximumFrequency / (baseStep * tickCount));
+  for (let frequency = 0; frequency <= maximumFrequency; frequency += step) {
+    const x = plot.left + frequency / maximumFrequency * (plot.right - plot.left);
+    ctx.beginPath();
+    ctx.moveTo(x, plot.top);
+    ctx.lineTo(x, plot.bottom);
+    ctx.stroke();
+    drawPlotText(ctx, String(frequency / 1000), x, plot.bottom + 13);
+  }
+  drawPlotText(ctx, "周波数 (kHz)", (plot.left + plot.right) / 2, plot.bottom + 28);
+}
+
+function drawTransferMarkers(ctx, frequencies, plot, maximumFrequency, isTarget) {
+  const rowEnds = plot.bottom - plot.top >= 72 ? [-Infinity, -Infinity] : [-Infinity];
+  ctx.strokeStyle = isTarget ? "rgba(44,126,92,0.78)" : "rgba(185,71,47,0.76)";
+  ctx.fillStyle = isTarget ? "#61c4ac" : "#e48b91";
+  ctx.lineWidth = isTarget ? 1.2 : 1.5;
+  ctx.setLineDash(isTarget ? [5, 4] : []);
+  ctx.textAlign = "left";
+  frequencies.forEach((frequency, index) => {
+    if (!(frequency >= 0 && frequency <= maximumFrequency)) return;
+    const x = plot.left + frequency / maximumFrequency * (plot.right - plot.left);
+    ctx.beginPath();
+    ctx.moveTo(x, plot.top);
+    ctx.lineTo(x, plot.bottom);
+    ctx.stroke();
+    const label = `${isTarget ? "F" : "R"}${index + 1}`;
+    const labelWidth = ctx.measureText(label).width;
+    const left = clamp(isTarget ? x - labelWidth - 2 : x + 2, plot.left, plot.right - labelWidth);
+    const row = rowEnds.findIndex(end => left >= end + 2);
+    if (row < 0) return;
+    rowEnds[row] = left + labelWidth;
+    drawPlotText(ctx, label, left, isTarget ? plot.bottom - 3 - row * 14 : plot.top + 12 + row * 14);
+  });
+}
+
 function drawPhysicalTransferChart(analysis) {
   const canvas = els.physicalTransferCanvas;
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const width = canvas.width;
-  const height = canvas.height;
-  const plot = { left: 48, right: width - 16, top: 18, bottom: height - 38 };
-  ctx.clearRect(0, 0, width, height);
+  const { width, height } = plotSize(canvas);
+  const plot = { left: 30, right: width - 12, top: 10, bottom: height - 33 };
+  clearPlot(ctx);
   ctx.fillStyle = "#191c22";
   ctx.fillRect(0, 0, width, height);
   ctx.fillStyle = "#16191f";
   ctx.fillRect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
   ctx.strokeStyle = "rgba(107,125,148,0.3)";
   ctx.lineWidth = 1;
-  ctx.font = "10px Segoe UI";
+  ctx.font = chartFont(ctx, 12);
   ctx.fillStyle = "#a5afbd";
   ctx.textAlign = "right";
-  for (let level = -60; level <= 0; level += 15) {
+  const levelStep = plot.bottom - plot.top < 75 ? 30 : 15;
+  for (let level = -60; level <= 0; level += levelStep) {
     const y = plot.bottom - (level + 60) / 60 * (plot.bottom - plot.top);
     ctx.beginPath();
     ctx.moveTo(plot.left, y);
     ctx.lineTo(plot.right, y);
     ctx.stroke();
-    ctx.fillText(`${level}`, plot.left - 6, y + 3);
+    drawPlotText(ctx, `${level}`, plot.left - 6, y + 3);
   }
-  ctx.textAlign = "center";
   const maximumFrequency = Math.max(4500, analysis?.spectrum?.at(-1)?.frequency_hz ?? PHYSICAL_DIAGNOSTIC_MAX_HZ);
-  const frequencyTick = maximumFrequency > 6000 ? 2000 : 1000;
-  for (let frequency = 0; frequency <= maximumFrequency; frequency += frequencyTick) {
-    const x = plot.left + frequency / maximumFrequency * (plot.right - plot.left);
-    ctx.beginPath();
-    ctx.moveTo(x, plot.top);
-    ctx.lineTo(x, plot.bottom);
-    ctx.stroke();
-    ctx.fillText(`${frequency}`, x, height - 17);
-  }
-  ctx.fillText("周波数 Hz", (plot.left + plot.right) / 2, height - 4);
+  drawFrequencyAxis(ctx, plot, maximumFrequency);
   ctx.save();
   ctx.beginPath();
   ctx.rect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
@@ -2421,33 +2803,9 @@ function drawPhysicalTransferChart(analysis) {
   }
   ctx.stroke();
   const targetFormants = analysis?.area_function?.formant_target_reference?.target_formants_hz ?? [];
-  ctx.setLineDash([5, 4]);
-  targetFormants.slice(0, 4).forEach((frequency, index) => {
-    const x = plot.left + frequency / maximumFrequency * (plot.right - plot.left);
-    ctx.strokeStyle = "rgba(44,126,92,0.78)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(x, plot.top);
-    ctx.lineTo(x, plot.bottom);
-    ctx.stroke();
-    ctx.fillStyle = "#61c4ac";
-    ctx.textAlign = "right";
-    ctx.fillText(`F${index + 1}`, x - 3, plot.bottom - 6 - (index % 2) * 12);
-  });
-  ctx.setLineDash([]);
+  drawTransferMarkers(ctx, targetFormants.slice(0, 4), plot, maximumFrequency, true);
   const peaks = [...(analysis?.resonances ?? [])].sort((a, b) => a.frequency_hz - b.frequency_hz).slice(0, 8);
-  peaks.forEach((peak, index) => {
-    const x = plot.left + peak.frequency_hz / maximumFrequency * (plot.right - plot.left);
-    ctx.strokeStyle = "rgba(185,71,47,0.76)";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(x, plot.top);
-    ctx.lineTo(x, plot.bottom);
-    ctx.stroke();
-    ctx.fillStyle = "#e48b91";
-    ctx.textAlign = "left";
-    ctx.fillText(`R${index + 1}`, x + 4, plot.top + 12 + (index % 2) * 12);
-  });
+  drawTransferMarkers(ctx, peaks.map(peak => peak.frequency_hz), plot, maximumFrequency, false);
   ctx.restore();
 }
 
@@ -2455,38 +2813,10 @@ function drawPhysicalStageSpectrumChart(analysis, observation) {
   const canvas = els.physicalStageSpectrumCanvas;
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const width = canvas.width;
-  const height = canvas.height;
-  const plot = { left: 48, right: width - 150, top: 18, bottom: height - 38 };
-  ctx.clearRect(0, 0, width, height);
+  const { width, height } = plotSize(canvas);
+  clearPlot(ctx);
   ctx.fillStyle = "#191c22";
   ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = "#16191f";
-  ctx.fillRect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
-  ctx.strokeStyle = "rgba(107,125,148,0.3)";
-  ctx.lineWidth = 1;
-  ctx.font = "10px Segoe UI";
-  ctx.fillStyle = "#a5afbd";
-  ctx.textAlign = "right";
-  for (let level = -80; level <= 0; level += 20) {
-    const y = plot.bottom - (level + 80) / 80 * (plot.bottom - plot.top);
-    ctx.beginPath();
-    ctx.moveTo(plot.left, y);
-    ctx.lineTo(plot.right, y);
-    ctx.stroke();
-    ctx.fillText(`${level}`, plot.left - 6, y + 3);
-  }
-  ctx.textAlign = "center";
-  for (let frequency = 0; frequency <= PHYSICAL_DIAGNOSTIC_MAX_HZ; frequency += 2000) {
-    const x = plot.left + frequency / PHYSICAL_DIAGNOSTIC_MAX_HZ * (plot.right - plot.left);
-    ctx.beginPath();
-    ctx.moveTo(x, plot.top);
-    ctx.lineTo(x, plot.bottom);
-    ctx.stroke();
-    ctx.fillText(`${frequency / 1000}k`, x, height - 17);
-  }
-  ctx.fillText("周波数 Hz", (plot.left + plot.right) / 2, height - 4);
-
   const stageSpectra = observation?.vowel === selectedVowel()
     && observation?.analysis_revision === state.analysisRevision
     ? observation.stage_spectra
@@ -2496,6 +2826,28 @@ function drawPhysicalStageSpectrumChart(analysis, observation) {
     { label: "声道伝達", color: "#68a7e3", spectrum: analysis?.spectrum },
     { label: "放射後音声", color: "#61c4ac", spectrum: stageSpectra?.radiated },
   ];
+  const legend = curves.map(curve => [
+    !stageSpectra && curve.label !== "声道伝達" ? `${curve.label}（試聴後）` : curve.label,
+    curve.color,
+  ]);
+  const plot = { left: 33, right: width - 12, top: drawCardLegend(ctx, legend, width) + 10, bottom: height - 33 };
+  ctx.fillStyle = "#16191f";
+  ctx.fillRect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
+  ctx.strokeStyle = "rgba(107,125,148,0.3)";
+  ctx.lineWidth = 1;
+  ctx.font = chartFont(ctx, 12);
+  ctx.fillStyle = "#a5afbd";
+  ctx.textAlign = "right";
+  const levelStep = plot.bottom - plot.top < 75 ? 40 : 20;
+  for (let level = -80; level <= 0; level += levelStep) {
+    const y = plot.bottom - (level + 80) / 80 * (plot.bottom - plot.top);
+    ctx.beginPath();
+    ctx.moveTo(plot.left, y);
+    ctx.lineTo(plot.right, y);
+    ctx.stroke();
+    drawPlotText(ctx, `${level}`, plot.left - 6, y + 3);
+  }
+  drawFrequencyAxis(ctx, plot, PHYSICAL_DIAGNOSTIC_MAX_HZ);
   ctx.save();
   ctx.beginPath();
   ctx.rect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
@@ -2514,25 +2866,16 @@ function drawPhysicalStageSpectrumChart(analysis, observation) {
     ctx.stroke();
   }
   ctx.restore();
-  drawChartLegend(ctx, curves.map((curve) => [curve.label, curve.color]), plot.right + 18, 42);
-  if (!stageSpectra) {
-    ctx.fillStyle = "#a5afbd";
-    ctx.font = "11px Segoe UI";
-    ctx.textAlign = "left";
-    ctx.fillText("試聴後に声門源と", plot.right + 18, 112);
-    ctx.fillText("放射後音声を重ねます。", plot.right + 18, 128);
-  }
 }
 
 function drawPhysicalGlottalSource() {
   const canvas = els.physicalGlottalCanvas;
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const width = canvas.width;
-  const height = canvas.height;
-  const plot = { left: 42, right: width - 14, top: 18, bottom: height - 38 };
+  const { width, height } = plotSize(canvas);
+  const plot = { left: 10, right: width - 10, top: 10, bottom: height - 25 };
   const params = currentGlottalSourceParams(state.constraints, 1);
-  ctx.clearRect(0, 0, width, height);
+  clearPlot(ctx);
   ctx.fillStyle = "#191c22";
   ctx.fillRect(0, 0, width, height);
   ctx.fillStyle = "#16191f";
@@ -2584,9 +2927,9 @@ function drawPhysicalGlottalSource() {
   }
   ctx.stroke();
   ctx.fillStyle = "#a5afbd";
-  ctx.font = "10px Segoe UI";
+  ctx.font = chartFont(ctx, 12);
   ctx.textAlign = "center";
-  ctx.fillText(useSelfOscillator ? "縮約二質点モデル · 3周期相当" : "LF型 · 3声門周期", (plot.left + plot.right) / 2, height - 12);
+  drawPlotText(ctx, useSelfOscillator ? "縮約二質点 · 3周期相当" : "LF型 · 3声門周期", width / 2, height - 7);
 }
 
 function renderPhysicalModelReadouts(geometry, areaFunction, transfer) {
@@ -2610,9 +2953,6 @@ function renderPhysicalModelReadouts(geometry, areaFunction, transfer) {
   if (els.physicalVtlValue) els.physicalVtlValue.textContent = `${geometry.vocal_tract_length_cm.toFixed(2)} cm`;
   if (els.physicalVolumeValue) els.physicalVolumeValue.textContent = `${volume.toFixed(1)} cm³`;
   if (els.physicalMinimumAreaValue) els.physicalMinimumAreaValue.textContent = `${minArea.toFixed(2)} cm² @ ${minPositionCm.toFixed(1)} cm`;
-  for (const button of els.physicalVowelButtons) {
-    button.setAttribute("aria-pressed", button.dataset.physicalVowel === vowel ? "true" : "false");
-  }
   setPhysicalMeter(els.physicalJawTargetMeter, els.physicalJawTargetValue, target.jaw_opening_target, 2);
   setPhysicalMeter(els.physicalLipRoundingMeter, els.physicalLipRoundingValue, target.lip_rounding_target, 2);
   setPhysicalMeter(els.physicalMouthSpreadMeter, els.physicalMouthSpreadValue, target.mouth_spread_target, 2);
@@ -2667,20 +3007,68 @@ function setPhysicalMeter(meter, output, value, digits = 2, label = null) {
 }
 
 function drawProfileLine(ctx, sections, key, color, xAt, yAt, lineWidth) {
+  const curve = profileSpline(sections, section => section[key]);
   ctx.strokeStyle = color;
   ctx.lineWidth = lineWidth;
   ctx.beginPath();
-  sections.forEach((section, index) => {
-    const x = xAt(section.position);
-    const y = yAt(section[key]);
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
+  if (curve.length) ctx.moveTo(xAt(curve[0].position), yAt(curve[0].value));
+  for (let i = 1; i < curve.length; i++) {
+    const left = curve[i - 1], right = curve[i];
+    const third = (right.position - left.position) / 3;
+    ctx.bezierCurveTo(xAt(left.position + third), yAt(left.after),
+      xAt(right.position - third), yAt(right.before), xAt(right.position), yAt(right.value));
+  }
   ctx.stroke();
+  return curve;
+}
+
+// Shape-preserving cubic Hermite interpolation, expressed as Bézier controls for direct canvas drawing.
+function profileSpline(points, valueAt, positionAt = point => point.position) {
+  const knots = Array.from(points, (point, index) => {
+    const value = valueAt(point);
+    return { position: positionAt(point, index), value, before: value, after: value };
+  });
+  for (let i = 0; i < knots.length; i++) {
+    const left = knots[i - 1], knot = knots[i], right = knots[i + 1];
+    const leftSpan = left ? knot.position - left.position : 0;
+    const rightSpan = right ? right.position - knot.position : 0;
+    const leftSlope = leftSpan > 0 ? (knot.value - left.value) / leftSpan : 0;
+    const rightSlope = rightSpan > 0 ? (right.value - knot.value) / rightSpan : 0;
+    let tangent = 0;
+    if (!left) tangent = rightSlope;
+    else if (!right) tangent = leftSlope;
+    else if (leftSlope * rightSlope > 0) {
+      const w1 = 2 * rightSpan + leftSpan;
+      const w2 = rightSpan + 2 * leftSpan;
+      tangent = (w1 + w2) / (w1 / leftSlope + w2 / rightSlope);
+    }
+    knot.before = knot.value - tangent * leftSpan / 3;
+    knot.after = knot.value + tangent * rightSpan / 3;
+  }
+  return knots;
+}
+
+function sampledProfileSpline(values) {
+  return profileSpline(values, value => value, (_, i) => i / Math.max(1, values.length - 1));
+}
+
+function profileSplineValue(knots, position) {
+  if (!knots.length) return 1;
+  if (position <= knots[0].position) return knots[0].value;
+  for (let i = 1; i < knots.length; i++) {
+    const left = knots[i - 1], right = knots[i];
+    if (position > right.position) continue;
+    if (position === right.position || left.value === right.value) return right.value;
+    const t = (position - left.position) / (right.position - left.position);
+    const u = 1 - t;
+    return u * u * u * left.value + 3 * u * u * t * left.after
+      + 3 * u * t * t * right.before + t * t * t * right.value;
+  }
+  return knots.at(-1).value;
 }
 
 function drawChartLegend(ctx, items, x, y) {
-  ctx.font = "11px Segoe UI";
+  ctx.font = chartFont(ctx);
   ctx.textAlign = "left";
   items.forEach(([label, color], index) => {
     const rowY = y + index * 18;
@@ -2691,7 +3079,7 @@ function drawChartLegend(ctx, items, x, y) {
     ctx.lineTo(x + 18, rowY);
     ctx.stroke();
     ctx.fillStyle = "#bdc8d4";
-    ctx.fillText(label, x + 25, rowY + 4);
+    drawPlotText(ctx, label, x + 25, rowY + 4);
   });
 }
 
@@ -2735,16 +3123,23 @@ function buildNasalOralClosureAreaFunction(baseAreaFunction, tuning, options = {
   const placeGesture = options.placeGesture
     ?? nasalPlaceGestureModel(tuning, baseAreaFunction.vocal_tract_length_cm);
   const placeGestureStrength = clamp(options.placeGestureStrength ?? 1, 0, 1);
+  const minimumArea = tuning.nasal_class === "N" ? 0.006 : 0;
   const closureAreaCm2 = clamp(
     options.closureAreaCm2 ?? tuning.closure_area_cm2,
-    0.006,
+    minimumArea,
     0.35
   );
   const closureWidth = clamp(
     options.closureWidth ?? tuning.closure_width,
-    0.01,
-    0.24
+    tuning.nasal_class === "N" ? 0.01 : 0,
+    tuning.nasal_class === "N" ? 0.24 : 1
   );
+  const contact = tuning.nasal_class === "N" ? null : nasalClosureInterval(tuning, closureWidth);
+  const lastIndex = Math.max(0, baseAreaFunction.areas_cm2.length - 1);
+  const anchor = (contact || options.anchorClosureSection) && baseAreaFunction.areas_cm2.length
+    ? Math.round(tuning.closure_position * lastIndex)
+    : null;
+  const shoulderWidth = contact ? Math.max(0.008, closureWidth * 0.62) : closureWidth;
   const sectionShapeState = [];
   const areas = baseAreaFunction.areas_cm2.map((area, index) => {
     const position = baseAreaFunction.areas_cm2.length > 1 ? index / (baseAreaFunction.areas_cm2.length - 1) : 0.5;
@@ -2764,45 +3159,23 @@ function buildNasalOralClosureAreaFunction(baseAreaFunction, tuning, options = {
       );
       gesturedArea = clamp(area * (1 - coronalCompression), 0.045, 14);
     }
-    const distanceFromContact = Math.abs(position - tuning.closure_position);
-    const contactHalfLength = placeGesture.kind === "coronal_alveolar"
-      ? Math.max(0.012, closureWidth * 0.38)
-      : 0;
-    const contactShoulderWidth = Math.max(0.008, closureWidth - contactHalfLength);
-    const closureWeight = distanceFromContact <= contactHalfLength
-      ? 1
-      : Math.exp(-0.5 * Math.pow(
-        (distanceFromContact - contactHalfLength) / contactShoulderWidth,
-        2
-      ));
+    // A contact shorter than the tube spacing still seals the nearest section.
+    const distanceFromContact = contact
+      ? Math.max(contact.start - position, position - contact.end, 0)
+      : Math.abs(position - tuning.closure_position);
+    const closureWeight = index === anchor ? 1 : Math.exp(-0.5 * (distanceFromContact / shoulderWidth) ** 2);
     const realizedArea = clamp(
       gesturedArea * (1 - closureWeight) + Math.min(gesturedArea, closureAreaCm2) * closureWeight,
-      0.006,
+      minimumArea,
       14
     );
     sectionShapeState.push({
       position,
       closureWeight,
       coronalCompression,
-      realizedArea,
-      contactHalfLength,
     });
     return realizedArea;
   });
-  let anchoredClosureIndex = null;
-  if (options.anchorClosureSection && areas.length) {
-    anchoredClosureIndex = clamp(
-      Math.round(tuning.closure_position * Math.max(0, areas.length - 1)),
-      0,
-      areas.length - 1
-    );
-    areas[anchoredClosureIndex] = clamp(
-      Math.min(baseAreaFunction.areas_cm2[anchoredClosureIndex], closureAreaCm2),
-      0.006,
-      14
-    );
-    sectionShapeState[anchoredClosureIndex].realizedArea = areas[anchoredClosureIndex];
-  }
   const baseCrossSections = baseAreaFunction.cross_sections_2_5d ?? [];
   const crossSections2_5d = areas.map((area, index) => {
     const stateAtSection = sectionShapeState[index];
@@ -2814,7 +3187,7 @@ function buildNasalOralClosureAreaFunction(baseAreaFunction, tuning, options = {
       ? stateAtSection.coronalCompression * 0.08
       : stateAtSection.closureWeight * 0.18;
     const coronalWidth = clamp(baseWidth * (1 - transverseCompression), 0.04, 8);
-    const sagittalHeight = clamp(area / Math.max(0.01, shapeFactor * coronalWidth), 0.003, 6);
+    const sagittalHeight = area === 0 ? 0 : clamp(area / Math.max(0.01, shapeFactor * coronalWidth), 0.003, 6);
     const sourceTotalArea = Math.max(0.006, Number(source.total_area_cm2) || baseAreaFunction.areas_cm2[index] || area);
     const sourceLateralFraction = clamp(
       (Number(source.lateral_channel_area_cm2) || 0) / sourceTotalArea,
@@ -2829,7 +3202,7 @@ function buildNasalOralClosureAreaFunction(baseAreaFunction, tuning, options = {
       0,
       area * 0.34
     );
-    const midlineArea = Math.max(0.0005, area - lateralTotalArea);
+    const midlineArea = area - lateralTotalArea;
     const leftLateralArea = lateralTotalArea * 0.5;
     const rightLateralArea = lateralTotalArea * 0.5;
     const hydraulicDiameter = hydraulicDiameterForEllipse(area, coronalWidth, sagittalHeight);
@@ -2849,25 +3222,21 @@ function buildNasalOralClosureAreaFunction(baseAreaFunction, tuning, options = {
       coronal_compression: Number(stateAtSection.coronalCompression.toFixed(5)),
     };
   });
-  const sectionLengthCm = (baseAreaFunction.vocal_tract_length_cm ?? 15.5)
-    / Math.max(1, areas.length);
-  const vpIndex = Math.round(placeGesture.vp_junction_position * Math.max(0, areas.length - 1));
-  const contactIndex = anchoredClosureIndex
-    ?? Math.round(tuning.closure_position * Math.max(0, areas.length - 1));
-  const oralSideVolumeCm3 = areas
-    .slice(Math.min(vpIndex, contactIndex), Math.max(vpIndex, contactIndex) + 1)
-    .reduce((sum, area) => sum + area * sectionLengthCm, 0);
+  const tractLengthCm = baseAreaFunction.vocal_tract_length_cm ?? 15.5;
+  const sideCavity = nasalOralSideCavityModel(tuning, baseAreaFunction, { areas_cm2: areas, closure_interval: contact });
   const contactSections = sectionShapeState
     .map((section, index) => ({ ...section, index }))
-    .filter((section) => section.closureWeight >= 0.98);
+    .filter((section) => contact ? section.closureWeight === 1 : section.closureWeight >= 0.98);
   const finiteContactBand = contactSections.length
     ? {
-      schema_version: "finite_coronal_contact_band_0.1",
+      schema_version: tuning.nasal_class === "m" ? "finite_bilabial_contact_band_0.1" : "finite_coronal_contact_band_0.1",
       first_section_index: contactSections[0].index,
       last_section_index: contactSections[contactSections.length - 1].index,
       section_count: contactSections.length,
-      length_cm: Number((contactSections.length * sectionLengthCm).toFixed(5)),
-      channel_seal: "midline and paired lateral paths share the finite contact band",
+      length_cm: Number((tractLengthCm * (contact ? contact.end - contact.start : contactSections.length / areas.length)).toFixed(5)),
+      channel_seal: tuning.nasal_class === "m"
+        ? "bilabial contact constricts the oral path across the contact band"
+        : "midline and paired lateral paths share the finite contact band",
     }
     : null;
   return {
@@ -2875,10 +3244,11 @@ function buildNasalOralClosureAreaFunction(baseAreaFunction, tuning, options = {
     closure_position: tuning.closure_position,
     closure_area_cm2: closureAreaCm2,
     closure_width: closureWidth,
-    anchored_closure_index: anchoredClosureIndex,
+    ...(contact && { closure_interval: contact }),
+    anchored_closure_index: anchor,
     place_gesture: placeGesture,
     place_gesture_strength: Number(placeGestureStrength.toFixed(4)),
-    oral_side_volume_cm3: Number(oralSideVolumeCm3.toFixed(4)),
+    oral_side_volume_cm3: sideCavity.oral_side_cavity_volume_cm3,
     finite_contact_band: finiteContactBand,
     cross_sections_2_5d: crossSections2_5d,
     hydraulic_diameters_cm: crossSections2_5d.map((section) => section.hydraulic_diameter_cm),
@@ -2896,9 +3266,8 @@ function drawNasalProfile() {
   const canvas = els.nasalProfileCanvas;
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const width = canvas.width;
-  const height = canvas.height;
-  ctx.clearRect(0, 0, width, height);
+  const { width, height } = plotSize(canvas);
+  clearPlot(ctx);
   ctx.fillStyle = "#191c22";
   ctx.fillRect(0, 0, width, height);
   const geometry = state.vocalTractGeometry ?? buildVocalTractGeometry();
@@ -2913,15 +3282,19 @@ function drawNasalProfile() {
   const maxValue = Math.max(6, ...baseArea.areas_cm2) * 1.06;
   const xAt = (position) => plot.left + position * (plot.right - plot.left);
   const yAt = (value) => plot.bottom - value / maxValue * (plot.bottom - plot.top);
-  state.nasalProfilePlot = { plot, closureBand, maxValue };
+  const interval = parsed.moraic_nasal ? null : nasalClosureInterval(tuning);
+  const handles = interval ? [
+    { endpoint: "start", x: xAt(interval.start), color: "#83cfb1" },
+    { endpoint: "end", x: xAt(interval.end), color: "#f0b589" },
+  ] : [{ endpoint: null, x: xAt(tuning.closure_position), color: "#e48b91" }];
 
   for (const region of tractRegions) {
     ctx.fillStyle = region.color;
     ctx.fillRect(xAt(region.start), plot.top, xAt(Math.min(1, region.end)) - xAt(region.start), plot.bottom - plot.top);
     ctx.fillStyle = "#bdc8d4";
-    ctx.font = "11px Segoe UI";
+    ctx.font = chartFont(ctx);
     ctx.textAlign = "center";
-    ctx.fillText(region.label, (xAt(region.start) + xAt(Math.min(1, region.end))) / 2, 18);
+    drawPlotText(ctx, region.label, (xAt(region.start) + xAt(Math.min(1, region.end))) / 2, 18);
   }
   ctx.strokeStyle = "rgba(107,125,148,0.28)";
   ctx.lineWidth = 1;
@@ -2934,41 +3307,85 @@ function drawNasalProfile() {
     ctx.stroke();
     ctx.fillStyle = "#a5afbd";
     ctx.textAlign = "right";
-    ctx.fillText(value.toFixed(1), plot.left - 7, y + 4);
+    drawPlotText(ctx, value.toFixed(1), plot.left - 7, y + 4);
   }
   const asSections = (areas, key) => areas.map((area, index) => ({
     position: areas.length > 1 ? index / (areas.length - 1) : 0.5,
     [key]: area,
   }));
-  drawProfileLine(ctx, asSections(baseArea.areas_cm2, "area"), "area", "rgba(138,84,47,0.38)", xAt, yAt, 2);
-  drawProfileLine(ctx, asSections(closure.areas_cm2, "area"), "area", "#68a7e3", xAt, yAt, 3);
-  const closureX = xAt(tuning.closure_position);
-  ctx.strokeStyle = "rgba(185,71,47,0.65)";
+  if (interval) {
+    ctx.fillStyle = "rgba(131,207,177,0.17)";
+    ctx.fillRect(handles[0].x, plot.top, handles[1].x - handles[0].x, plot.bottom - plot.top);
+  }
+  const baseCurve = drawProfileLine(ctx, asSections(baseArea.areas_cm2, "area"), "area", "rgba(138,84,47,0.38)", xAt, yAt, 2);
+  const closureSections = asSections(closure.areas_cm2, "area");
+  if (interval) {
+    // An editable boundary can fall between two acoustic sections, including a point contact.
+    for (const position of [interval.start, interval.end]) {
+      if (!closureSections.some(section => Math.abs(section.position - position) < 1e-9)) {
+        closureSections.push({ position, area: Math.min(closure.closure_area_cm2, profileSplineValue(baseCurve, position)) });
+      }
+    }
+    closureSections.sort((a, b) => a.position - b.position);
+  }
+  drawProfileLine(ctx, closureSections, "area", "#68a7e3", xAt, yAt, 3);
   ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ctx.moveTo(closureX, plot.top);
-  ctx.lineTo(closureX, plot.bottom);
-  ctx.stroke();
+  ctx.lineWidth = 1;
+  for (const handle of handles) {
+    ctx.strokeStyle = handle.color;
+    ctx.beginPath();
+    ctx.moveTo(handle.x, plot.top);
+    ctx.lineTo(handle.x, plot.bottom);
+    ctx.stroke();
+  }
   ctx.setLineDash([]);
 
   ctx.fillStyle = "#272d35";
   ctx.fillRect(plot.left, closureBand.top, plot.right - plot.left, closureBand.bottom - closureBand.top);
   ctx.strokeStyle = "#3b4452";
   ctx.strokeRect(plot.left, closureBand.top, plot.right - plot.left, closureBand.bottom - closureBand.top);
-  const areaFraction = (tuning.closure_area_cm2 - NASAL_TUNING_FIELDS.closure_area_cm2.min)
-    / (NASAL_TUNING_FIELDS.closure_area_cm2.max - NASAL_TUNING_FIELDS.closure_area_cm2.min);
+  const areaBounds = nasalTuningFields(tuning.nasal_class).closure_area_cm2;
+  const areaFraction = (tuning.closure_area_cm2 - areaBounds.min) / (areaBounds.max - areaBounds.min);
   const handleY = closureBand.bottom - clamp(areaFraction, 0, 1) * (closureBand.bottom - closureBand.top);
-  ctx.fillStyle = "#191c22";
-  ctx.strokeStyle = "#e48b91";
+  state.nasalProfilePlot = { plot, closureBand, handles, handleY };
   ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(closureX, handleY, 7, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = "#a5afbd";
-  ctx.font = "11px Segoe UI";
+  if (interval) {
+    ctx.strokeStyle = "#a9b7bc";
+    ctx.beginPath();
+    ctx.moveTo(handles[0].x, handleY);
+    ctx.lineTo(handles[1].x, handleY);
+    ctx.stroke();
+  }
+  for (const handle of handles) {
+    ctx.fillStyle = handle.endpoint === state.nasalProfileEndpoint ? handle.color : "#191c22";
+    ctx.strokeStyle = handle.color;
+    ctx.beginPath();
+    if (handle.endpoint) {
+      // Point each grip outwards so neighboring boundaries remain independently accessible.
+      const outside = handle.x + (handle.endpoint === "start" ? -9 : 9);
+      ctx.moveTo(handle.x, handleY - 7);
+      ctx.lineTo(outside, handleY);
+      ctx.lineTo(handle.x, handleY + 7);
+      ctx.closePath();
+    } else {
+      ctx.arc(handle.x, handleY, 7, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.font = chartFont(ctx);
   ctx.textAlign = "left";
-  ctx.fillText("閉鎖位置 x/L・残存面積（拡大）", plot.left + 8, closureBand.top + 13);
+  if (interval) {
+    ctx.fillStyle = handles[0].color;
+    drawPlotText(ctx, "◀ 始点", plot.left + 8, closureBand.top + 13);
+    ctx.fillStyle = handles[1].color;
+    drawPlotText(ctx, "終点 ▶", plot.left + 73, closureBand.top + 13);
+    ctx.fillStyle = "#a5afbd";
+    drawPlotText(ctx, "左右：位置　上下：残存面積", plot.left + 8, height - 4);
+  } else {
+    ctx.fillStyle = "#a5afbd";
+    drawPlotText(ctx, "閉鎖位置 x/L・残存面積（拡大）", plot.left + 8, closureBand.top + 13);
+  }
   drawChartLegend(ctx, [
     [`/${parsed.vowel}/ 母音A(x)`, "rgba(138,84,47,0.72)"],
     ["鼻音閉鎖A(x)", "#68a7e3"],
@@ -2977,16 +3394,17 @@ function drawNasalProfile() {
 
 function updateNasalProfileFromPointer(event) {
   const meta = state.nasalProfilePlot;
-  if (!meta) return;
+  const drag = state.nasalProfileDrag;
+  if (!meta || !drag || event.pointerId !== drag.pointerId) return;
   const point = canvasPoint(event, els.nasalProfileCanvas);
-  const tuningClass = nasalClassFromToken(selectedNasalToken());
-  const position = (clamp(point.x, meta.plot.left, meta.plot.right) - meta.plot.left) / (meta.plot.right - meta.plot.left);
-  setNasalTuningValue(tuningClass, "closure_position", position);
-  if (point.y >= meta.closureBand.top - 12) {
-    const fraction = (meta.closureBand.bottom - clamp(point.y, meta.closureBand.top, meta.closureBand.bottom))
+  const position = (clamp(point.x - drag.offsetX, meta.plot.left, meta.plot.right) - meta.plot.left) / (meta.plot.right - meta.plot.left);
+  if (drag.endpoint) setNasalClosureEndpoint(drag.nasalClass, drag.endpoint, position);
+  else setNasalTuningValue(drag.nasalClass, "closure_position", position);
+  if (drag.endpoint ? drag.adjustArea : point.y >= meta.closureBand.top - 12) {
+    const fraction = (meta.closureBand.bottom - clamp(point.y - drag.offsetY, meta.closureBand.top, meta.closureBand.bottom))
       / (meta.closureBand.bottom - meta.closureBand.top);
-    const definition = NASAL_TUNING_FIELDS.closure_area_cm2;
-    setNasalTuningValue(tuningClass, "closure_area_cm2", definition.min + fraction * (definition.max - definition.min));
+    const definition = nasalTuningFields(drag.nasalClass).closure_area_cm2;
+    setNasalTuningValue(drag.nasalClass, "closure_area_cm2", definition.min + fraction * (definition.max - definition.min));
   }
   renderNasalCalibration();
   renderConstraints();
@@ -2994,7 +3412,22 @@ function updateNasalProfileFromPointer(event) {
 }
 
 function handleNasalProfilePointerDown(event) {
-  state.nasalProfileDrag = { pointerId: event.pointerId };
+  const meta = state.nasalProfilePlot;
+  if (!meta || state.nasalProfileDrag || event.button !== 0) return;
+  const point = canvasPoint(event, els.nasalProfileCanvas);
+  const [start, end] = meta.handles;
+  // The grips point outwards, so each remains selectable when the interval collapses to a point.
+  const handle = end && point.x > (start.x + end.x) / 2 ? end : start;
+  const nearHandle = Boolean(handle.endpoint) && Math.abs(point.x - handle.x) <= 12;
+  const onGrip = nearHandle && Math.abs(point.y - meta.handleY) <= 10;
+  if (handle.endpoint) state.nasalProfileEndpoint = handle.endpoint;
+  state.nasalProfileDrag = {
+    pointerId: event.pointerId, nasalClass: nasalClassFromToken(selectedNasalToken()), endpoint: handle.endpoint,
+    adjustArea: point.y >= meta.closureBand.top - 12,
+    offsetX: nearHandle ? point.x - handle.x : 0,
+    offsetY: onGrip ? point.y - meta.handleY : 0,
+  };
+  els.nasalProfileCanvas.focus({ preventScroll: true });
   els.nasalProfileCanvas.setPointerCapture?.(event.pointerId);
   updateNasalProfileFromPointer(event);
   event.preventDefault();
@@ -3007,7 +3440,7 @@ function handleNasalProfilePointerMove(event) {
 }
 
 function handleNasalProfilePointerUp(event) {
-  if (!state.nasalProfileDrag) return;
+  if (event.pointerId !== state.nasalProfileDrag?.pointerId) return;
   els.nasalProfileCanvas.releasePointerCapture?.(event.pointerId);
   state.nasalProfileDrag = null;
   renderConstraints();
@@ -3018,8 +3451,15 @@ function handleNasalProfileKeyDown(event) {
   const tuningClass = nasalClassFromToken(selectedNasalToken());
   const tuning = normalizedNasalTuning(tuningClass);
   const amount = event.shiftKey ? 0.025 : 0.005;
-  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-    setNasalTuningValue(tuningClass, "closure_position", tuning.closure_position + (event.key === "ArrowRight" ? amount : -amount));
+  if (tuningClass !== "N" && (event.key === "Home" || event.key === "End")) {
+    state.nasalProfileEndpoint = event.key === "Home" ? "start" : "end";
+  } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    const delta = event.key === "ArrowRight" ? amount : -amount;
+    if (tuningClass === "N") setNasalTuningValue(tuningClass, "closure_position", tuning.closure_position + delta);
+    else {
+      const endpoint = state.nasalProfileEndpoint;
+      setNasalClosureEndpoint(tuningClass, endpoint, nasalClosureInterval(tuning)[endpoint] + delta);
+    }
   } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
     setNasalTuningValue(tuningClass, "closure_area_cm2", tuning.closure_area_cm2 + (event.key === "ArrowUp" ? amount : -amount));
   } else {
@@ -3032,30 +3472,45 @@ function handleNasalProfileKeyDown(event) {
 }
 
 function draw() {
+  // Send the latest controls to the audio thread before painting a new frame.
+  // Pointer events between frames share one redraw of the visible design.
+  const live = liveVowelSession;
+  if (live) {
+    window.CVD_WORKSPACE.render();
+    if (!live.frame) live.frame = requestAnimationFrame(() => {
+      live.frame = 0;
+      if (liveVowelSession !== live) return;
+      window.CVD_WORKSPACE.withAppliedInputs(() => {
+        if (state.activeTab === "physicalModelTab") drawPhysicalModelWorkspace();
+        else drawVowelModelWorkspace();
+      });
+    });
+    return;
+  }
   const bodyImageCtx = els.bodyImageCanvas.getContext("2d");
+  syncBodyImageLayer(state.images.body);
   drawImage(bodyImageCtx, state.images.body, "\u5168\u8eab\u6b63\u9762\u753b\u50cf\u3092\u8aad\u307f\u8fbc\u307f");
   const bodyModelCtx = els.bodyModelCanvas.getContext("2d");
-  bodyModelCtx.clearRect(0, 0, bodyModelCtx.canvas.width, bodyModelCtx.canvas.height);
+  clearPlot(bodyModelCtx);
   drawLandmarks(bodyModelCtx, "body", state.drag?.mode === "body" ? state.drag : null);
   drawCursorGuide(bodyModelCtx, "body", state.drag?.mode === "body" ? state.drag : null, cursorForMode("body"));
 
   const faceImageCtx = els.faceImageCanvas.getContext("2d");
   drawImage(faceImageCtx, state.images.face, "\u982d\u981a\u90e8\u6b63\u9762\u753b\u50cf\u3092\u8aad\u307f\u8fbc\u307f");
   const faceModelCtx = els.faceModelCanvas.getContext("2d");
-  faceModelCtx.clearRect(0, 0, faceModelCtx.canvas.width, faceModelCtx.canvas.height);
+  clearPlot(faceModelCtx);
   drawLandmarks(faceModelCtx, "face", state.drag?.mode === "face" ? state.drag : null);
   drawCursorGuide(faceModelCtx, "face", state.drag?.mode === "face" ? state.drag : null, cursorForMode("face"));
 
   const profileCtx = els.profileImageCanvas.getContext("2d");
   drawImage(profileCtx, state.images.profile, "\u982d\u981a\u90e8\u5074\u9762\u753b\u50cf\u3092\u8aad\u307f\u8fbc\u307f");
   const vocalTractCtx = els.vocalTractCanvas.getContext("2d");
-  vocalTractCtx.clearRect(0, 0, vocalTractCtx.canvas.width, vocalTractCtx.canvas.height);
+  clearPlot(vocalTractCtx);
   drawLandmarks(vocalTractCtx, "profile", state.profileDrag);
   drawCursorGuide(vocalTractCtx, "profile", state.profileDrag, state.profileCursor);
   const drawDesign = () => {
     const geometry = state.vocalTractGeometry ?? buildVocalTractGeometry();
-    drawTractProfile(geometry);
-    drawTractCrossSectionProfile(geometry);
+    drawVowelModelWorkspace(geometry);
     drawNasalProfile();
     drawPhysicalModelWorkspace(geometry);
   };
@@ -6371,9 +6826,11 @@ function renderSyllableDatasetPreview() {
       item.setAttribute("aria-pressed", token === state.selectedSyllableToken ? "true" : "false");
       item.addEventListener("click", () => {
         state.selectedSyllableToken = token;
-        if (["m", "n"].includes(parseSyllableToken(token).consonant) || token === "n") {
-          if (els.nasalTokenSelect) els.nasalTokenSelect.value = token;
-          renderNasalCalibration();
+        const { consonant, vowel } = parseSyllableToken(token);
+        if (["m", "n"].includes(consonant)) {
+          els.consonantSelect.value = consonant;
+          els.vowelSelect.value = vowel;
+          els.vowelSelect.dispatchEvent(new Event("input", { bubbles: true }));
         }
         renderSyllableDatasetPreview();
       });
@@ -6408,7 +6865,7 @@ function updateTractEditStatus() {
 function exportVowelAreaTuning() {
   const exported = {};
   for (const vowel of Object.keys(vowelFormants)) {
-    const points = normalizedAreaTuningPoints(vowel);
+    const points = areaTuningCurve(vowel);
     if (!points.some((point) => Math.abs(point.gain - 1) > 0.0001)) continue;
     exported[vowel] = points;
   }
@@ -6422,7 +6879,7 @@ function exportVowelAreaTuning() {
 function exportVowelWidthTuning() {
   const exported = {};
   for (const vowel of Object.keys(vowelFormants)) {
-    const points = normalizedWidthTuningPoints(vowel);
+    const points = widthTuningCurve(vowel);
     if (!points.some((point) => Math.abs(point.gain - 1) > 0.0001)) continue;
     exported[vowel] = points;
   }
@@ -6440,16 +6897,27 @@ function normalizeLoadedAreaTuning(data) {
   if (!source || typeof source !== "object") return next;
   for (const vowel of Object.keys(vowelFormants)) {
     if (!Array.isArray(source[vowel])) continue;
-    const points = source[vowel]
-      .map((point) => ({
-        position: Number(point.position),
-        gain: Number(point.gain),
-      }))
-      .filter((point) => Number.isFinite(point.position) && Number.isFinite(point.gain));
-    if (!points.length) continue;
-    next[vowel] = points.map((point) => ({
-      position: Number(clamp(point.position, 0, 1).toFixed(4)),
-      gain: Number(clamp(point.gain, AREA_TUNING_GAIN_MIN, AREA_TUNING_GAIN_MAX).toFixed(4)),
+    const gains = new Map();
+    for (const point of source[vowel]) {
+      const position = Number(point?.position);
+      const gain = Number(point?.gain);
+      if (!Number.isFinite(position) || !Number.isFinite(gain)) continue;
+      gains.set(position.toFixed(3), Number(clamp(gain, AREA_TUNING_GAIN_MIN, AREA_TUNING_GAIN_MAX).toFixed(4)));
+    }
+    if (!gains.size) continue;
+    // Sparse profiles imply unity at missing knots. Prefer the older grid when only shared positions were saved.
+    let positions = TRACT_CALIBRATION_POSITIONS;
+    let bestMatches = 0;
+    for (const grid of [TRACT_CALIBRATION_POSITIONS, PREVIOUS_AREA_TUNING_HANDLES, AREA_TUNING_HANDLES]) {
+      const matches = grid.filter((position) => gains.has(position.toFixed(3))).length;
+      if (matches > bestMatches) {
+        positions = grid;
+        bestMatches = matches;
+      }
+    }
+    next[vowel] = positions.map((position) => ({
+      position,
+      gain: gains.get(position.toFixed(3)) ?? 1,
     }));
   }
   return next;
@@ -6461,13 +6929,18 @@ function normalizeLoadedWidthTuning(data) {
   if (!source || typeof source !== "object") return next;
   for (const vowel of Object.keys(vowelFormants)) {
     if (!Array.isArray(source[vowel])) continue;
-    const points = source[vowel]
-      .map((point) => ({ position: Number(point.position), gain: Number(point.gain) }))
-      .filter((point) => Number.isFinite(point.position) && Number.isFinite(point.gain));
-    if (!points.length) continue;
-    next[vowel] = points.map((point) => ({
-      position: Number(clamp(point.position, 0, 1).toFixed(4)),
-      gain: Number(clamp(point.gain, WIDTH_TUNING_GAIN_MIN, WIDTH_TUNING_GAIN_MAX).toFixed(4)),
+    const gains = new Map();
+    for (const point of source[vowel]) {
+      const position = Number(point?.position);
+      const gain = Number(point?.gain);
+      if (!Number.isFinite(position) || !Number.isFinite(gain)) continue;
+      gains.set(clamp(position, 0, 1).toFixed(3), Number(clamp(gain, WIDTH_TUNING_GAIN_MIN, WIDTH_TUNING_GAIN_MAX).toFixed(4)));
+    }
+    if (!gains.size) continue;
+    const positions = gains.has("1.000") ? WIDTH_TUNING_HANDLES : TRACT_CALIBRATION_POSITIONS;
+    next[vowel] = positions.map((position) => ({
+      position,
+      gain: gains.get(position.toFixed(3)) ?? 1,
     }));
   }
   return next;
@@ -7829,6 +8302,7 @@ function setActiveTab(tabId) {
     scheduleExperimentPoll();
   }
   window.CVD_WORKSPACE?.navigate(tabId);
+  vowelSignalMonitor?.sync();
   draw();
 }
 
@@ -7958,6 +8432,8 @@ const PREVIEW_REFERENCE_SAMPLE_RATE = 22050;
 // Legacy/default rate for old profiles; live synthesis uses currentOutputSampleRate().
 const PREVIEW_SAMPLE_RATE = 44100;
 const SUPPORTED_OUTPUT_SAMPLE_RATES = Object.freeze([44100, 48000]);
+const AUDITION_TARGET_RMS = 0.14;
+const AUDITION_PEAK_LIMIT = 0.92;
 
 function normalizeOutputSampleRate(value, fallback = PREVIEW_SAMPLE_RATE) {
   const numeric = Math.round(Number(value));
@@ -7973,7 +8449,9 @@ function formatOutputSampleRate(sampleRate = currentOutputSampleRate()) {
 }
 
 function setOutputSampleRate(value, { redraw = true } = {}) {
-  state.outputSampleRate = normalizeOutputSampleRate(value);
+  const rate = normalizeOutputSampleRate(value);
+  if (rate !== state.outputSampleRate) stopLiveVowelPlayback();
+  state.outputSampleRate = rate;
   for (const select of els.outputSampleRateSelects ?? []) select.value = String(state.outputSampleRate);
   state.lastWav = null;
   state.ttsResultBlob = null;
@@ -7993,7 +8471,14 @@ function setOutputSampleRate(value, { redraw = true } = {}) {
     draw();
   }
 }
-const AREA_TUNING_HANDLES = Object.freeze([0.08, 0.2, 0.34, 0.5, 0.66, 0.82, 0.94]);
+// Acoustic calibration and older manual tuning curves use these seven positions.
+const TRACT_CALIBRATION_POSITIONS = Object.freeze([0.08, 0.2, 0.34, 0.5, 0.66, 0.82, 0.94]);
+const WIDTH_TUNING_HANDLES = Object.freeze([...TRACT_CALIBRATION_POSITIONS, 1]);
+function interiorAreaTuningPositions(count) {
+  return Array.from({ length: count }, (_, index) => 0.08 + (0.94 - 0.08) * (index / (count - 1)));
+}
+const PREVIOUS_AREA_TUNING_HANDLES = Object.freeze(interiorAreaTuningPositions(13));
+const AREA_TUNING_HANDLES = Object.freeze([0, ...interiorAreaTuningPositions(17), 1]);
 const AREA_TUNING_GAIN_MIN = 0.45;
 const AREA_TUNING_GAIN_MAX = 1.8;
 const WIDTH_TUNING_GAIN_MIN = 0.55;
@@ -8031,10 +8516,11 @@ const SYLLABLE_SETS = Object.freeze({
   ],
 });
 
+const NASAL_VP_POSITION = 0.34;
 const NASAL_TUNING_FIELDS = Object.freeze({
-  closure_position: { min: 0.42, max: 0.99, step: 0.005 },
-  closure_area_cm2: { min: 0.006, max: 0.35, step: 0.001 },
-  closure_width: { min: 0.02, max: 0.16, step: 0.005 },
+  closure_position: { min: NASAL_VP_POSITION, max: 1, step: 0.005 },
+  closure_area_cm2: { min: 0, max: 0.35, step: 0.001 },
+  closure_width: { min: 0, max: 1 - NASAL_VP_POSITION, step: 0.005 },
   velopharyngeal_opening: { min: 0.2, max: 1, step: 0.01 },
   nasal_path_gain: { min: 0.35, max: 1.4, step: 0.01 },
   branch_damping: { min: 0.3, max: 1.4, step: 0.01 },
@@ -8043,6 +8529,16 @@ const NASAL_TUNING_FIELDS = Object.freeze({
   transition_ms: { min: 15, max: 130, step: 1 },
   attack_fade_ms: { min: 0, max: 30, step: 1 },
 });
+const MORAIC_NASAL_TUNING_FIELDS = Object.freeze({
+  ...NASAL_TUNING_FIELDS,
+  closure_position: { min: 0.42, max: 0.99, step: 0.005 },
+  closure_area_cm2: { min: 0.006, max: 0.35, step: 0.001 },
+  closure_width: { min: 0.02, max: 0.16, step: 0.005 },
+});
+
+function nasalTuningFields(nasalClass) {
+  return nasalClass === "N" ? MORAIC_NASAL_TUNING_FIELDS : NASAL_TUNING_FIELDS;
+}
 
 const NASAL_DEFAULTS = Object.freeze({
   m: Object.freeze({
@@ -8094,33 +8590,53 @@ function nasalClassFromToken(token) {
 }
 
 function selectedNasalToken() {
-  return String(els.nasalTokenSelect?.value || "ma");
+  return (els.consonantSelect.value || "m") + selectedVowel();
 }
 
 function normalizedNasalTuning(nasalClass, manualTuning = true) {
   const key = NASAL_DEFAULTS[nasalClass] ? nasalClass : "m";
-  const defaults = NASAL_DEFAULTS[key];
-  const saved = manualTuning && state.nasalTuning?.[key] ? state.nasalTuning[key] : {};
-  const tuning = { nasal_class: key, label: defaults.label };
-  for (const [field, definition] of Object.entries(NASAL_TUNING_FIELDS)) {
-    const value = Number(saved[field]);
-    const fallback = defaults[field];
-    const rounded = definition.step >= 1 ? Math.round(Number.isFinite(value) ? value : fallback) : Number((Number.isFinite(value) ? value : fallback).toFixed(4));
-    tuning[field] = clamp(rounded, definition.min, definition.max);
-  }
-  return tuning;
+  return normalizedNasalTuningFromSource(key, manualTuning ? state.nasalTuning?.[key] : null);
+}
+
+function nasalClosureInterval(tuning, width = tuning.closure_width) {
+  return {
+    start: Number(Math.max(NASAL_VP_POSITION, tuning.closure_position - width / 2).toFixed(6)),
+    end: Number(Math.min(1, tuning.closure_position + width / 2).toFixed(6)),
+  };
+}
+
+function nasalClosureEndpointBounds(tuning, endpoint) {
+  const { start, end } = nasalClosureInterval(tuning);
+  return endpoint === "start" ? { min: NASAL_VP_POSITION, max: end } : { min: start, max: 1 };
+}
+
+function setNasalClosureEndpoint(nasalClass, endpoint, value) {
+  if (!["m", "n"].includes(nasalClass) || !["start", "end"].includes(endpoint) || !Number.isFinite(value)) return;
+  const tuning = normalizedNasalTuning(nasalClass);
+  const interval = nasalClosureInterval(tuning);
+  const { min, max } = nasalClosureEndpointBounds(tuning, endpoint);
+  const position = Number(clamp(value, min, max).toFixed(6));
+  if (interval[endpoint] === position) return;
+  interval[endpoint] = position;
+  tuning.closure_position = (interval.start + interval.end) / 2;
+  tuning.closure_width = Number((interval.end - interval.start).toFixed(6));
+  saveNasalTuning(tuning);
+}
+
+function saveNasalTuning(tuning) {
+  const { nasal_class, label, ...saved } = tuning;
+  state.nasalTuning = { ...(state.nasalTuning ?? {}), [nasal_class]: saved };
+  state.nasalPreviewDiagnostics = {};
+  state.lastWav = null;
 }
 
 function setNasalTuningValue(nasalClass, field, value) {
-  const definition = NASAL_TUNING_FIELDS[field];
+  const definition = nasalTuningFields(nasalClass)[field];
   if (!definition) return;
   const current = normalizedNasalTuning(nasalClass);
   const numeric = clamp(Number(value), definition.min, definition.max);
   current[field] = definition.step >= 1 ? Math.round(numeric) : Number(numeric.toFixed(4));
-  const { nasal_class, label, ...saved } = current;
-  state.nasalTuning = { ...(state.nasalTuning ?? {}), [nasalClass]: saved };
-  state.nasalPreviewDiagnostics = {};
-  state.lastWav = null;
+  saveNasalTuning(current);
 }
 
 function resetNasalTuning(nasalClass = nasalClassFromToken(selectedNasalToken())) {
@@ -8144,9 +8660,9 @@ function exportNasalTuning() {
     schema_version: "nasal_articulation_tuning_0.6",
     position_axis: "normalized glottis-to-lips distance x/L",
     parameter_semantics: {
-      closure_position: "oral closure location along the vowel area function",
+      closure_position: "center of oral closure along the vowel area function",
       closure_area_cm2: "residual oral area at maximum closure",
-      closure_width: "longitudinal spread of the closure gesture",
+      closure_width: "length of the oral contact interval in x/L for /m/ and /n/; spread of the moraic nasal gesture",
       velopharyngeal_opening: "dynamic nasal-port opening during the consonant",
       nasal_path_gain: "nostril-radiation efficiency scale; velopharyngeal_opening controls branch admittance independently",
       branch_damping: "frequency-dependent nasal-path wall and viscothermal loss control",
@@ -8191,8 +8707,9 @@ function normalizeLoadedNasalTuning(data) {
         profileSource.transition_ms = NASAL_DEFAULTS.n.transition_ms;
       }
     }
-    if (nasalClass === "n" && !directClosureAreaSchema && Number.isFinite(Number(profileSource.closure_area_cm2))) {
-      profileSource.closure_area_cm2 = clamp(Number(profileSource.closure_area_cm2) * 0.2, 0.006, 0.025);
+    const legacyArea = Number(profileSource.closure_area_cm2);
+    if (nasalClass === "n" && !directClosureAreaSchema && Number.isFinite(legacyArea) && legacyArea > 0) {
+      profileSource.closure_area_cm2 = clamp(legacyArea * 0.2, 0.006, 0.025);
     }
     const normalized = normalizedNasalTuningFromSource(nasalClass, profileSource);
     const { nasal_class, label, ...saved } = normalized;
@@ -8204,17 +8721,27 @@ function normalizeLoadedNasalTuning(data) {
 function normalizedNasalTuningFromSource(nasalClass, source) {
   const defaults = NASAL_DEFAULTS[nasalClass];
   const tuning = { nasal_class: nasalClass, label: defaults.label };
-  for (const [field, definition] of Object.entries(NASAL_TUNING_FIELDS)) {
-    const value = Number(source?.[field]);
+  for (const [field, definition] of Object.entries(nasalTuningFields(nasalClass))) {
+    const raw = source?.[field];
+    const value = raw == null || raw === "" ? NaN : Number(raw);
     const fallback = defaults[field];
     const clamped = clamp(Number.isFinite(value) ? value : fallback, definition.min, definition.max);
-    tuning[field] = definition.step >= 1 ? Math.round(clamped) : Number(clamped.toFixed(4));
+    // Midpoints of two edited boundaries can need one extra fractional digit.
+    const digits = field === "closure_position" ? 7 : field === "closure_width" ? 6 : 4;
+    tuning[field] = definition.step >= 1 ? Math.round(clamped) : Number(clamped.toFixed(digits));
   }
   return tuning;
 }
 
 function selectedVowel() {
   return vowelFormants[els.vowelSelect.value] ? els.vowelSelect.value : "a";
+}
+
+function syncTargetVowelButtons() {
+  const vowel = selectedVowel();
+  for (const button of els.physicalVowelButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.physicalVowel === vowel));
+  }
 }
 
 function selectedSyllableSetKey() {
@@ -8231,31 +8758,31 @@ function selectedSyllableToken() {
   return tokens.includes(state.selectedSyllableToken) ? state.selectedSyllableToken : tokens[0] ?? selectedVowel();
 }
 
-function defaultAreaTuningPoints() {
-  return AREA_TUNING_HANDLES.map((position) => ({ position, gain: 1 }));
+function areaTuningCurve(vowel) {
+  return state.vowelAreaTuning?.[vowel] ?? AREA_TUNING_HANDLES.map((position) => ({ position, gain: 1 }));
 }
 
 function normalizedAreaTuningPoints(vowel = selectedVowel()) {
-  const saved = Array.isArray(state.vowelAreaTuning?.[vowel]) ? state.vowelAreaTuning[vowel] : [];
-  const byPosition = new Map(saved.map((point) => [Number(point.position).toFixed(3), point]));
-  return AREA_TUNING_HANDLES.map((position) => {
-    const savedPoint = byPosition.get(Number(position).toFixed(3));
-    const gain = Number(savedPoint?.gain);
-    return {
-      position,
-      gain: Number(clamp(Number.isFinite(gain) ? gain : 1, AREA_TUNING_GAIN_MIN, AREA_TUNING_GAIN_MAX).toFixed(4)),
-    };
-  });
+  const curve = areaTuningCurve(vowel);
+  if (curve.length === AREA_TUNING_HANDLES.length) return curve;
+  // Display the older curve at the new handles. Keep its original knots for synthesis until an edit.
+  return AREA_TUNING_HANDLES.map((position) => ({
+    position,
+    gain: Number(tuningGainAt(curve, position).toFixed(4)),
+  }));
 }
 
 function setAreaTuningPoint(vowel, handleIndex, gain) {
   const points = normalizedAreaTuningPoints(vowel);
   const point = points[handleIndex];
   if (!point) return;
-  point.gain = Number(clamp(gain, AREA_TUNING_GAIN_MIN, AREA_TUNING_GAIN_MAX).toFixed(4));
+  const nextGain = Number(clamp(gain, AREA_TUNING_GAIN_MIN, AREA_TUNING_GAIN_MAX).toFixed(4));
+  if (nextGain === point.gain) return;
+  const nextPoints = points.slice();
+  nextPoints[handleIndex] = { ...point, gain: nextGain };
   state.vowelAreaTuning = {
     ...(state.vowelAreaTuning ?? {}),
-    [vowel]: points,
+    [vowel]: nextPoints,
   };
   if (!state.areaTuningDrag) state.physicalTransferCache = null;
   state.physicalBandwidthAudition = null;
@@ -8263,27 +8790,28 @@ function setAreaTuningPoint(vowel, handleIndex, gain) {
   state.lastWav = null;
 }
 
+function widthTuningCurve(vowel) {
+  return state.vowelWidthTuning?.[vowel] ?? WIDTH_TUNING_HANDLES.map((position) => ({ position, gain: 1 }));
+}
+
 function normalizedWidthTuningPoints(vowel = selectedVowel()) {
-  const saved = Array.isArray(state.vowelWidthTuning?.[vowel]) ? state.vowelWidthTuning[vowel] : [];
-  const byPosition = new Map(saved.map((point) => [Number(point.position).toFixed(3), point]));
-  return AREA_TUNING_HANDLES.map((position) => {
-    const savedPoint = byPosition.get(Number(position).toFixed(3));
-    const gain = Number(savedPoint?.gain);
-    return {
-      position,
-      gain: Number(clamp(Number.isFinite(gain) ? gain : 1, WIDTH_TUNING_GAIN_MIN, WIDTH_TUNING_GAIN_MAX).toFixed(4)),
-    };
-  });
+  const curve = widthTuningCurve(vowel);
+  if (curve.length === WIDTH_TUNING_HANDLES.length) return curve;
+  // The seven-point curve was constant from its final knot through the lips.
+  return [...curve, { position: 1, gain: curve.at(-1).gain }];
 }
 
 function setWidthTuningPoint(vowel, handleIndex, gain) {
   const points = normalizedWidthTuningPoints(vowel);
   const point = points[handleIndex];
   if (!point) return;
-  point.gain = Number(clamp(gain, WIDTH_TUNING_GAIN_MIN, WIDTH_TUNING_GAIN_MAX).toFixed(4));
+  const nextGain = Number(clamp(gain, WIDTH_TUNING_GAIN_MIN, WIDTH_TUNING_GAIN_MAX).toFixed(4));
+  if (nextGain === point.gain) return;
+  const nextPoints = points.slice();
+  nextPoints[handleIndex] = { ...point, gain: nextGain };
   state.vowelWidthTuning = {
     ...(state.vowelWidthTuning ?? {}),
-    [vowel]: points,
+    [vowel]: nextPoints,
   };
   if (!state.areaTuningDrag) state.physicalTransferCache = null;
   state.physicalBandwidthAudition = null;
@@ -8308,8 +8836,7 @@ function resetAreaTuning(vowel = selectedVowel()) {
   draw();
 }
 
-function areaTuningGainAt(position, vowel = selectedVowel()) {
-  const points = normalizedAreaTuningPoints(vowel);
+function tuningGainAt(points, position) {
   if (!points.length) return 1;
   if (position <= points[0].position) return points[0].gain;
   for (let index = 1; index < points.length; index++) {
@@ -8323,26 +8850,13 @@ function areaTuningGainAt(position, vowel = selectedVowel()) {
   return points.at(-1).gain;
 }
 
-function widthTuningGainAt(position, vowel = selectedVowel()) {
-  const points = normalizedWidthTuningPoints(vowel);
-  if (position <= points[0].position) return points[0].gain;
-  for (let index = 1; index < points.length; index++) {
-    const right = points[index];
-    if (position > right.position) continue;
-    const left = points[index - 1];
-    const t = (position - left.position) / Math.max(0.0001, right.position - left.position);
-    const smoothT = t * t * (3 - 2 * t);
-    return left.gain + (right.gain - left.gain) * smoothT;
-  }
-  return points.at(-1).gain;
-}
-
 function applyAreaTuning(areas, vowel) {
-  const hasCustom = normalizedAreaTuningPoints(vowel).some((point) => Math.abs(point.gain - 1) > 0.0001);
+  const points = areaTuningCurve(vowel);
+  const hasCustom = points.some((point) => Math.abs(point.gain - 1) > 0.0001);
   if (!hasCustom) return areas;
   return areas.map((area, index) => {
     const position = areas.length > 1 ? index / (areas.length - 1) : 0.5;
-    return clamp(area * areaTuningGainAt(position, vowel), 0.07, 14);
+    return clamp(area * tuningGainAt(points, position), 0.07, 14);
   });
 }
 
@@ -8391,7 +8905,7 @@ function applyAcousticAreaCalibration(areas, calibration) {
 
 function applyAreaControlPointGains(areas, gains) {
   const calibration = {
-    points: AREA_TUNING_HANDLES.map((position, index) => ({ position, gain: gains[index] ?? 1 })),
+    points: TRACT_CALIBRATION_POSITIONS.map((position, index) => ({ position, gain: gains[index] ?? 1 })),
   };
   return applyAcousticAreaCalibration(areas, calibration);
 }
@@ -8421,21 +8935,22 @@ function coreTubeResonancesForAreas(areas, sampleRate, constraints, motorProfile
   return staticTubeResonancesForAreas(areas, sampleRate, constraints);
 }
 // Frequency-domain replacement for the body of coreTubeResonancesForAreas
-// (app.js, commit 6bc733b).  Valid only for what that function evaluates:
-// static areas, impulse source, no source-tract coupling.
+// (app.js, commit 6bc733b). Used for static sections with an impulse source
+// and no source-tract coupling. Live bandwidth matching samples the uncolored
+// response at the preview's native section resolution.
 // It reuses the app's own model builders, and replaces the time loop, the
 // decimation and the Goertzel spectrum with one pass over the sections per
 // frequency.  Differences from the original: the response is not truncated at
 // 2048 samples, and the (strongly attenuated) decimation alias is left out.
-function staticTubeResonancesForAreas(areas, sampleRate, constraints) {
+function staticTubeResonancesForAreas(areas, sampleRate, constraints, options = {}) {
   const glottalParams = currentGlottalSourceParams(constraints, 1);
   const lossParams = currentTubeLossParams(constraints);
   const closure = glottalClosureProxyFromOpenQuotient(glottalParams.open_quotient);
-  const factor = Math.min(2, physicalTubeOversamplingFactor());
+  const factor = options.resolutionFactor ?? Math.min(2, physicalTubeOversamplingFactor());
   const rate = sampleRate * factor;
   const a = factor > 1 ? spatiallyOversampleTubeValues(areas, factor, 0.012) : areas;
   const count = a.length;
-  const loss = buildTubeDistributedLossModel(lossParams, rate, count);
+  const loss = buildTubeDistributedLossModel(lossParams, rate, count, options.distributedLoss !== false);
   const radiation = tubeTerminalRadiationModel(lossParams, rate, false, a[count - 1]);
   const d = loss.per_section_gain;
   const g = clamp(0.64 + closure * 0.3, 0.52, 0.96);
@@ -8458,9 +8973,9 @@ function staticTubeResonancesForAreas(areas, sampleRate, constraints) {
   const hd = clamp(lossParams.high_frequency_damping ?? 0, 0, 1);
   const blends = [];
   const mix1 = clamp(hd * 0.045 + wc * 0.015, 0, 0.075);
-  if (mix1 > 0.001) blends.push([mix1, clamp(9400 - hd * 2200 - wc * 650, 6200, 9400)]);
+  if (!options.measureBandwidth && mix1 > 0.001) blends.push([mix1, clamp(9400 - hd * 2200 - wc * 650, 6200, 9400)]);
   const mix2 = clamp(wc * 0.006, 0, 0.01);
-  if (mix2 > 0.001) blends.push([mix2, 1450]);
+  if (!options.measureBandwidth && mix2 > 0.001) blends.push([mix2, 1450]);
   for (const b of blends) b[1] = 1 - Math.exp(-2 * Math.PI * clamp(b[1], 60, rate * 0.45) / rate);
 
   // decimation filter, as in bandlimitedDecimate
@@ -8476,7 +8991,8 @@ function staticTubeResonancesForAreas(areas, sampleRate, constraints) {
   const tapSum = taps.reduce((s, c) => s + c, 0);
 
   const spectrum = [];
-  for (let f = 120; f <= 4500; f += 15) {
+  const stepHz = options.measureBandwidth ? 10 : 15;
+  for (let f = options.measureBandwidth ? 100 : 120; f <= 4500; f += stepHz) {
     const w = 2 * Math.PI * f / rate, zr = Math.cos(w), zi = -Math.sin(w);   // z^-1
     // one-pole alpha / (1 - (1 - alpha) z^-1)
     const pole = (alpha) => {
@@ -8528,7 +9044,7 @@ function staticTubeResonancesForAreas(areas, sampleRate, constraints) {
   }
   const max = Math.max(...spectrum.map((p) => p.level_db));
   const rounded = spectrum.map((p) => ({ frequency_hz: p.frequency_hz, level_db: Number((p.level_db - max).toFixed(3)) }));
-  return selectResonancePeaks(rounded, 260, 6).slice(0, 4);
+  return options.measureBandwidth ? selectResonancePeaks(rounded, 180, 10) : selectResonancePeaks(rounded, 260, 6).slice(0, 4);
 }
 function resonanceTargetError(resonances, targets) {
   if (resonances.length < 4 || targets.length < 4) return Number.POSITIVE_INFINITY;
@@ -8558,7 +9074,7 @@ function adaptAreaFunctionToPhoneticTarget(areas, vowel, sampleRate, constraints
   let currentAreas = areas.slice();
   let currentResonances = coreTubeResonancesForAreas(currentAreas, sampleRate, constraints, motorProfile);
   const initialResonances = currentResonances.map((peak) => ({ ...peak }));
-  const cumulativeGains = AREA_TUNING_HANDLES.map(() => 1);
+  const cumulativeGains = TRACT_CALIBRATION_POSITIONS.map(() => 1);
   const perturbationLogGain = 0.12;
   const weights = [4, 4, 1.4, 0.8];
   let iterations = 0;
@@ -8567,9 +9083,9 @@ function adaptAreaFunctionToPhoneticTarget(areas, vowel, sampleRate, constraints
     const logErrors = targets.slice(0, 4).map((target, index) => Math.log(target / currentResonances[index].frequency_hz));
     if (Math.max(Math.abs(logErrors[0]), Math.abs(logErrors[1])) < 0.035
       && Math.max(...logErrors.map(Math.abs)) < 0.08) break;
-    const jacobian = Array.from({ length: 4 }, () => Array(AREA_TUNING_HANDLES.length).fill(0));
-    for (let handleIndex = 0; handleIndex < AREA_TUNING_HANDLES.length; handleIndex++) {
-      const perturbation = AREA_TUNING_HANDLES.map(() => 1);
+    const jacobian = Array.from({ length: 4 }, () => Array(TRACT_CALIBRATION_POSITIONS.length).fill(0));
+    for (let handleIndex = 0; handleIndex < TRACT_CALIBRATION_POSITIONS.length; handleIndex++) {
+      const perturbation = TRACT_CALIBRATION_POSITIONS.map(() => 1);
       perturbation[handleIndex] = Math.exp(perturbationLogGain);
       const perturbedAreas = applyAreaControlPointGains(currentAreas, perturbation);
       const perturbedResonances = coreTubeResonancesForAreas(perturbedAreas, sampleRate, constraints, motorProfile);
@@ -8580,7 +9096,7 @@ function adaptAreaFunctionToPhoneticTarget(areas, vowel, sampleRate, constraints
         ) / perturbationLogGain;
       }
     }
-    const size = AREA_TUNING_HANDLES.length;
+    const size = TRACT_CALIBRATION_POSITIONS.length;
     const normalMatrix = Array.from({ length: size }, () => Array(size).fill(0));
     const normalVector = Array(size).fill(0);
     for (let left = 0; left < size; left++) {
@@ -8625,7 +9141,7 @@ function adaptAreaFunctionToPhoneticTarget(areas, vowel, sampleRate, constraints
       target_role: "speech-motor adaptation toward the selected linguistic vowel category",
       morphology_preservation: "the character-derived geometry is retained as the initial state and correction gains are log-regularized",
       iterations,
-      control_points: AREA_TUNING_HANDLES.map((position, index) => ({
+      control_points: TRACT_CALIBRATION_POSITIONS.map((position, index) => ({
         position,
         gain: Number(cumulativeGains[index].toFixed(5)),
       })),
@@ -8699,9 +9215,13 @@ function adaptCoronalNasalReleaseArea(
   const anchorIndex = Number.isInteger(areaFunction.anchored_closure_index)
     ? areaFunction.anchored_closure_index
     : null;
-  const anchorArea = anchorIndex === null ? null : initialAreas[anchorIndex];
+  const contactBand = areaFunction.finite_contact_band;
+  const firstContact = contactBand?.first_section_index ?? anchorIndex;
+  const lastContact = contactBand?.last_section_index ?? anchorIndex;
   const enforceContact = (areas) => {
-    if (anchorIndex !== null) areas[anchorIndex] = anchorArea;
+    if (firstContact !== null) {
+      for (let i = firstContact; i <= lastContact; i++) areas[i] = initialAreas[i];
+    }
     return areas;
   };
   const errorFor = (resonances) => weights.reduce((sum, weight, index) => {
@@ -8711,6 +9231,7 @@ function adaptCoronalNasalReleaseArea(
   const signature = JSON.stringify({
     mode: "coronal_nasal_release",
     following_vowel: followingVowel,
+    contact_indices: [firstContact, lastContact],
     sample_rate_hz: sampleRate,
     areas: initialAreas.map((area) => Number(area.toFixed(3))),
     target_f2_hz: Number(targetF2Hz.toFixed(2)),
@@ -8725,7 +9246,7 @@ function adaptCoronalNasalReleaseArea(
 
   let currentAreas = initialAreas;
   let currentResonances = initialResonances;
-  const cumulativeGains = AREA_TUNING_HANDLES.map(() => 1);
+  const cumulativeGains = TRACT_CALIBRATION_POSITIONS.map(() => 1);
   const perturbationLogGain = 0.1;
   let iterations = 0;
   for (let iteration = 0; iteration < 4; iteration++) {
@@ -8733,7 +9254,7 @@ function adaptCoronalNasalReleaseArea(
     const jacobian = Array.from({ length: 4 }, () => Array(activeHandleIndices.length).fill(0));
     for (let column = 0; column < activeHandleIndices.length; column++) {
       const handleIndex = activeHandleIndices[column];
-      const perturbation = AREA_TUNING_HANDLES.map(() => 1);
+      const perturbation = TRACT_CALIBRATION_POSITIONS.map(() => 1);
       perturbation[handleIndex] = Math.exp(perturbationLogGain);
       const perturbedAreas = enforceContact(applyAreaControlPointGains(currentAreas, perturbation));
       const perturbedResonances = coreTubeResonancesForAreas(perturbedAreas, sampleRate, constraints, motorProfile);
@@ -8764,7 +9285,7 @@ function adaptCoronalNasalReleaseArea(
     const previousError = errorFor(currentResonances);
     let accepted = null;
     for (const scale of [1, 0.5, 0.25]) {
-      const gains = AREA_TUNING_HANDLES.map(() => 1);
+      const gains = TRACT_CALIBRATION_POSITIONS.map(() => 1);
       for (let column = 0; column < activeHandleIndices.length; column++) {
         const handleIndex = activeHandleIndices[column];
         const proposedGain = Math.exp(clamp(solution[column] * scale, -0.24, 0.24));
@@ -8822,7 +9343,7 @@ function adaptCoronalNasalReleaseArea(
       ],
       iterations,
       active_control_points: activeHandleIndices.map((index) => ({
-        position: AREA_TUNING_HANDLES[index],
+        position: TRACT_CALIBRATION_POSITIONS[index],
         gain: Number(cumulativeGains[index].toFixed(5)),
       })),
       cumulative_gain_bounds: { min: 0.62, max: 1.65 },
@@ -8840,7 +9361,9 @@ function adaptCoronalNasalReleaseArea(
 }
 
 function synthesizeVowel(vowel = selectedVowel(), options = {}) {
-  return synthesizeTubeVowel(vowel, options);
+  const audio = synthesizeTubeVowel(vowel, options);
+  matchAuditionLevel(audio.samples, audio.sampleRate);
+  return audio;
 }
 
 function constraintCenter(constraints, key, fallback) {
@@ -9054,6 +9577,7 @@ function sampleRateAdjustedPole(referencePole, sampleRate) {
 }
 
 function createPhonationDriveModel(options, sampleRate) {
+  if (options.sustainedDrive) return options.sustainedDrive;
   const enabled = options.sourceMode !== "impulse" && options.phonationDynamicsEnabled !== false;
   const sampleCount = Math.max(1, Math.round(options.sampleCount ?? sampleRate));
   const durationSeconds = sampleCount / sampleRate;
@@ -9418,8 +9942,8 @@ function buildTubeAreaFunction(geometry, vowel, sampleRate, motorProfile = curre
     section_length_cm: Number((vtlCm / tubeCount).toFixed(4)),
     areas_cm2: derivedAreas.map((area) => Number(area.toFixed(4))),
     raw_areas_cm2: rawAreas.map((area) => Number(area.toFixed(4))),
-    vowel_area_tuning: normalizedAreaTuningPoints(vowel),
-    vowel_width_tuning: normalizedWidthTuningPoints(vowel),
+    vowel_area_tuning: areaTuningCurve(vowel),
+    vowel_width_tuning: widthTuningCurve(vowel),
     manual_tuning_applied: useManualTuning,
     acoustic_area_calibration: acousticAreaCalibration,
     phonetic_target_area_assist: targetAdaptation.metadata,
@@ -9533,6 +10057,7 @@ function realizeVowelCrossSections2_5D(rawSections, warpedAreas, vowel, articula
   const lipAspectTarget = clamp(crossTarget.lip_aperture_aspect_target ?? 1, 0.55, 1.8);
   const tongueGrooveTarget = clamp(crossTarget.tongue_groove_target ?? 0, 0, 1);
   const lateralChannelTarget = clamp(crossTarget.lateral_channel_target ?? 0, 0, 1);
+  const widthPoints = options.manualWidthTuning === false ? [] : widthTuningCurve(vowel);
   return rawSections.map((raw, index) => {
     const baseTotalArea = clamp(warpedAreas[index], 0.07, 14);
     const terminalWeight = Math.exp(-0.5 * Math.pow((raw.position - 0.94) / 0.105, 2));
@@ -9541,7 +10066,9 @@ function realizeVowelCrossSections2_5D(rawSections, warpedAreas, vowel, articula
     const aspectRatio = clamp(raw.aspect_ratio * aspectFactor, 0.16, 12);
     const shapeFactor = clamp(raw.ellipse_shape_factor, 0.45, 1);
     const equivalentRectangleArea = baseTotalArea / shapeFactor;
-    const widthGain = options.manualWidthTuning === false ? 1 : widthTuningGainAt(raw.position, vowel);
+    // The final section supplies the lip opening used by the radiation model.
+    const atLipHandle = index === rawSections.length - 1 && widthPoints.at(-1)?.position === 1;
+    const widthGain = tuningGainAt(widthPoints, atLipHandle ? 1 : raw.position);
     const coronalWidth = Math.sqrt(equivalentRectangleArea * aspectRatio) * widthGain;
     const sagittalHeight = Math.sqrt(equivalentRectangleArea / aspectRatio);
     const totalArea = clamp(coronalWidth * sagittalHeight * shapeFactor, 0.07, 14);
@@ -10011,6 +10538,7 @@ function smoothstep01(value) {
 }
 
 function hydraulicDiameterForEllipse(areaCm2, widthCm, heightCm) {
+  if (areaCm2 === 0) return 0;
   const semiMajor = Math.max(0.0015, Math.max(widthCm, heightCm) * 0.5);
   const semiMinor = Math.max(0.0015, Math.min(widthCm, heightCm) * 0.5);
   const perimeter = Math.PI * (
@@ -10087,7 +10615,7 @@ function channelAreasFromAreaFunction(areaFunction) {
   const leftLateralLoss = [];
   const rightLateralLoss = [];
   for (let index = 0; index < totalAreas.length; index++) {
-    const totalArea = Math.max(0.0005, Number(totalAreas[index]) || 0.0005);
+    const totalArea = Math.max(0, Number(totalAreas[index]) || 0);
     const section = crossSections[index] ?? {};
     const declaredLateral = Number(section.lateral_channel_area_cm2);
     const declaredLeft = Number(section.left_lateral_area_cm2);
@@ -10103,16 +10631,16 @@ function channelAreasFromAreaFunction(areaFunction) {
     const leftShare = Number.isFinite(declaredLeft) && Number.isFinite(declaredRight)
       ? clamp(declaredLeft / Math.max(1e-8, declaredLeft + declaredRight), 0.35, 0.65)
       : 0.5;
-    const leftArea = Math.max(0.00005, lateralTotal * leftShare);
-    const rightArea = Math.max(0.00005, lateralTotal * (1 - leftShare));
-    const midlineArea = Math.max(0.0005, totalArea - lateralTotal);
+    const leftArea = totalArea === 0 ? 0 : Math.max(0.00005, lateralTotal * leftShare);
+    const rightArea = totalArea === 0 ? 0 : Math.max(0.00005, lateralTotal * (1 - leftShare));
+    const midlineArea = totalArea === 0 ? 0 : Math.max(0.0005, totalArea - lateralTotal);
     const baseLoss = clamp(Number(baseHydraulicLoss[index]) || 1, 0.85, 3.4);
     midline.push(Number(midlineArea.toFixed(6)));
     leftLateral.push(Number(leftArea.toFixed(6)));
     rightLateral.push(Number(rightArea.toFixed(6)));
-    midlineLoss.push(clamp(baseLoss * Math.sqrt(totalArea / midlineArea), 0.85, 3.4));
-    leftLateralLoss.push(clamp(baseLoss * Math.sqrt(totalArea / leftArea), 0.85, 3.4));
-    rightLateralLoss.push(clamp(baseLoss * Math.sqrt(totalArea / rightArea), 0.85, 3.4));
+    midlineLoss.push(clamp(baseLoss * Math.sqrt(totalArea / Math.max(0.0005, midlineArea)), 0.85, 3.4));
+    leftLateralLoss.push(clamp(baseLoss * Math.sqrt(totalArea / Math.max(0.00005, leftArea)), 0.85, 3.4));
+    rightLateralLoss.push(clamp(baseLoss * Math.sqrt(totalArea / Math.max(0.00005, rightArea)), 0.85, 3.4));
   }
   return {
     schema_version: "oral_three_channel_area_0.2",
@@ -10190,6 +10718,17 @@ function spatiallyOversampleTubeValues(values, factor, minimumValue) {
   });
 }
 
+function oversampleOralAreas(areas, factor, minimumArea) {
+  const result = spatiallyOversampleTubeValues(areas, factor, minimumArea);
+  // A sealed source section occupies a finite length. Interpolating its neighbours must not reopen it.
+  if (factor > 1) {
+    for (let i = 0; i < areas.length; i++) {
+      if (areas[i] === 0) result.fill(0, i * factor, (i + 1) * factor);
+    }
+  }
+  return result;
+}
+
 function temporallyOversampleSignal(samples, factor, targetCount) {
   if (!samples?.length) return null;
   if (factor <= 1) return Float32Array.from(samples).slice(0, targetCount);
@@ -10233,7 +10772,7 @@ function oversampleAreaTrajectory(areaTrajectory, factor, minimumArea) {
       ...keyframe,
       sample: Math.round((keyframe.sample ?? 0) * factor),
       areas_cm2: Array.isArray(keyframe.areas_cm2)
-        ? spatiallyOversampleTubeValues(keyframe.areas_cm2, factor, minimumArea)
+        ? oversampleOralAreas(keyframe.areas_cm2, factor, minimumArea)
         : keyframe.areas_cm2,
       hydraulic_diameters_cm: Array.isArray(keyframe.hydraulic_diameters_cm)
         ? spatiallyOversampleTubeValues(keyframe.hydraulic_diameters_cm, factor, 0.003)
@@ -10668,15 +11207,29 @@ function createNasalGlottalBoundary(options, sampleRate, reflection) {
   };
 }
 
+function oversampleNasalTubeOptions(options, oralAreas, factor) {
+  if (factor <= 1) return options;
+  const high = highResolutionTubeOptions(options, factor, 0);
+  const vp = Math.round((options.vpJunctionPosition ?? NASAL_VP_POSITION) * (oralAreas.length - 1));
+  if (oralAreas[vp] === 0) {
+    // When the seal starts at the branch, keep the nasal inlet on its upstream face after subdivision.
+    high.vpJunctionPosition = vp * factor / (oralAreas.length * factor - 1);
+  }
+  return high;
+}
+
+function nasalContactStrength(area) {
+  // Extend the calibrated contact blend into very narrow gaps. Only zero area is fully reflecting.
+  return 1 - smoothstep01(Math.max((area - 0.006) / 0.044, (area / 0.05) ** 2));
+}
+
 function synthesizeBranchedNasalOralTube(oralAreas, nasalAreas, options) {
   const factor = physicalTubeOversamplingFactor(options);
   const outputSampleCount = Math.max(1, Math.round(options.sampleCount ?? 1));
   const outputSampleRate = Math.max(8000, options.sampleRate ?? currentOutputSampleRate());
-  const highOralAreas = spatiallyOversampleTubeValues(oralAreas, factor, 0.006);
+  const highOralAreas = oversampleOralAreas(oralAreas, factor, 0);
   const highNasalAreas = spatiallyOversampleTubeValues(nasalAreas, factor, 0.012);
-  const highOptions = factor > 1
-    ? highResolutionTubeOptions(options, factor, 0.006)
-    : options;
+  const highOptions = oversampleNasalTubeOptions(options, oralAreas, factor);
   const highResolutionResult = synthesizeBranchedNasalOralTubeCore(
     highOralAreas,
     highNasalAreas,
@@ -10742,7 +11295,7 @@ function synthesizeBranchedNasalOralTubeCore(oralAreas, nasalAreas, options) {
   let nextNasalLeft = new Float32Array(nasalCount + 1);
   const oralReflections = new Float32Array(oralCount);
   const nasalReflections = new Float32Array(nasalCount);
-  const activeOralAreas = Float32Array.from(oralAreas, (area) => Math.max(0.006, area));
+  const activeOralAreas = Float32Array.from(oralAreas, (area) => Math.max(0, area));
   const activeNasalAreas = Float32Array.from(nasalAreas, (area) => Math.max(0.012, area));
   const oralTrajectory = Array.isArray(options.areaTrajectory?.keyframes)
     ? options.areaTrajectory.keyframes
@@ -10817,8 +11370,8 @@ function synthesizeBranchedNasalOralTubeCore(oralAreas, nasalAreas, options) {
         (sampleIndex - leftKeyframe.sample) / Math.max(1, rightKeyframe.sample - leftKeyframe.sample)
       );
       for (let index = 0; index < oralCount; index++) {
-        const start = Math.max(0.006, leftKeyframe.areas_cm2[index]);
-        const end = Math.max(0.006, rightKeyframe.areas_cm2[index]);
+        const start = Math.max(0, leftKeyframe.areas_cm2[index]);
+        const end = Math.max(0, rightKeyframe.areas_cm2[index]);
         activeOralAreas[index] = start + (end - start) * progress;
         const startLossScale = leftKeyframe.hydraulic_loss_scales?.[index];
         const endLossScale = rightKeyframe.hydraulic_loss_scales?.[index];
@@ -10857,7 +11410,7 @@ function synthesizeBranchedNasalOralTubeCore(oralAreas, nasalAreas, options) {
       ? activeOralAreas[oralContactJunction]
       : minimumOralArea;
     oralContactStrength = oralContactJunction >= 0
-      ? 1 - smoothstep01((contactArea - 0.006) / 0.044)
+      ? nasalContactStrength(contactArea)
       : 0;
     peakOralContactStrength = Math.max(peakOralContactStrength, oralContactStrength);
     let nasalAreaSum = 0;
@@ -10873,12 +11426,12 @@ function synthesizeBranchedNasalOralTubeCore(oralAreas, nasalAreas, options) {
     }
     oralMeanArea = oralAreaSum / oralCount;
     nasalMeanArea = nasalAreaSum / nasalCount;
-    lipRadiationArea = Math.max(0.006, activeOralAreas[oralCount - 1] ?? 1);
+    lipRadiationArea = activeOralAreas[oralCount - 1] ?? 1;
     nostrilRadiationArea = Math.max(0.04, activeNasalAreas[nasalCount - 1] ?? 1);
-    lipReflection = clamp(-0.92 + Math.min(0.2, lipRadiationArea * 0.022), -0.93, -0.66);
+    lipReflection = lipRadiationArea === 0 ? 1 : clamp(-0.92 + Math.min(0.2, lipRadiationArea * 0.022), -0.93, -0.66);
     noseReflection = clamp(-0.88 + Math.min(0.16, nostrilRadiationArea * 0.018), -0.9, -0.7);
     commonAdmittance = Math.max(0.006, activeOralAreas[vpJunction - 1]);
-    oralAdmittance = Math.max(0.006, activeOralAreas[vpJunction]);
+    oralAdmittance = activeOralAreas[vpJunction];
     nasalAdmittance = Math.max(0.008, vpPortArea);
     junctionPressureScale = 2 / Math.max(
       0.032,
@@ -11005,7 +11558,8 @@ function synthesizeBranchedNasalOralTubeCore(oralAreas, nasalAreas, options) {
       const junctionLoss = oralJunctionLosses[junction];
       const normalLeft = reflection * incomingRight + (1 - reflection) * incomingLeft;
       const normalRight = (1 + reflection) * incomingRight - reflection * incomingLeft;
-      const contactMix = junction === oralContactJunction ? oralContactStrength : 0;
+      const closedFace = activeOralAreas[junction - 1] === 0 || activeOralAreas[junction] === 0;
+      const contactMix = closedFace ? 1 : junction === oralContactJunction ? oralContactStrength : 0;
       nextOralLeft[junction - 1] += (
         normalLeft * (1 - contactMix) + incomingRight * contactMix
       ) * junctionLoss;
@@ -11032,7 +11586,7 @@ function synthesizeBranchedNasalOralTubeCore(oralAreas, nasalAreas, options) {
     ) * junctionPressureScale;
     const branchLoss = Math.min(oralDamping, nasalDamping);
     nextOralLeft[vpJunction - 1] += (junctionPressure - incomingCommon) * branchLoss;
-    nextOralRight[vpJunction + 1] += (junctionPressure - incomingOral) * branchLoss;
+    nextOralRight[vpJunction + 1] += (oralAdmittance === 0 ? incomingOral : junctionPressure - incomingOral) * branchLoss;
     nextNasalRight[1] += (junctionPressure - incomingNasal) * branchLoss;
 
     applyWallComplianceToTubeState(
@@ -11136,11 +11690,9 @@ function synthesizeCoronalMultiChannelNasalOralTube(oralAreas, nasalAreas, optio
   const factor = physicalTubeOversamplingFactor(options);
   const outputSampleCount = Math.max(1, Math.round(options.sampleCount ?? 1));
   const outputSampleRate = Math.max(8000, options.sampleRate ?? currentOutputSampleRate());
-  const highOralAreas = spatiallyOversampleTubeValues(oralAreas, factor, 0.0005);
+  const highOralAreas = oversampleOralAreas(oralAreas, factor, 0);
   const highNasalAreas = spatiallyOversampleTubeValues(nasalAreas, factor, 0.012);
-  const highOptions = factor > 1
-    ? highResolutionTubeOptions(options, factor, 0.00005)
-    : options;
+  const highOptions = oversampleNasalTubeOptions(options, oralAreas, factor);
   const highResolutionResult = synthesizeCoronalMultiChannelNasalOralTubeCore(
     highOralAreas,
     highNasalAreas,
@@ -11227,7 +11779,7 @@ function synthesizeCoronalMultiChannelNasalOralTubeCore(oralAreas, nasalAreas, o
       .sort((a, b) => a.sample - b.sample)
     : [];
 
-  const activeTotal = Float32Array.from(oralAreas, (area) => Math.max(0.0005, area));
+  const activeTotal = Float32Array.from(oralAreas, (area) => Math.max(0, area));
   const activeMidline = new Float32Array(oralCount);
   const activeLeft = new Float32Array(oralCount);
   const activeRight = new Float32Array(oralCount);
@@ -11376,7 +11928,7 @@ function synthesizeCoronalMultiChannelNasalOralTubeCore(oralAreas, nasalAreas, o
     if (pair) {
       for (let index = 0; index < oralCount; index++) {
         const fallbackTotal = activeTotal[index];
-        activeTotal[index] = Math.max(0.0005, interpolateArrayValue(
+        activeTotal[index] = Math.max(0, interpolateArrayValue(
           pair.left,
           pair.right,
           "areas_cm2",
@@ -11508,7 +12060,13 @@ function synthesizeCoronalMultiChannelNasalOralTubeCore(oralAreas, nasalAreas, o
         edgeWallRelaxation[edge] = oralLossModel.wall_memory_relaxation;
         meanArea = oralMeanArea;
       }
-      edgeArea[edge] = Math.max(path === "nasal" ? 0.0005 : 0.00005, area);
+      // A solid section disconnects all three oral paths. The remaining open ports still scatter normally.
+      if (path !== "nasal" && activeTotal[sourceIndex] === 0) {
+        edgeArea[edge] = 0;
+        wallToA[edge] = wallToB[edge] = boundaryToA[edge] = boundaryToB[edge] = 0;
+      } else {
+        edgeArea[edge] = Math.max(path === "nasal" ? 0.0005 : 0.00005, area);
+      }
       const narrowness = clamp(Math.sqrt(meanArea / Math.max(0.00005, edgeArea[edge])), 0.55, 1.8);
       edgeWallMix[edge] = clamp(
         wallBaseMix * narrowness * Math.sqrt(clamp(hydraulicLossScale, 0.85, 3.4)),
@@ -11522,13 +12080,12 @@ function synthesizeCoronalMultiChannelNasalOralTubeCore(oralAreas, nasalAreas, o
       );
       edgeBoundaryRelaxation[edge] = boundaryModel.boundary_layer_relaxation;
     }
-    const contactTotal = activeMidline[requestedContactIndex]
-      + activeLeft[requestedContactIndex]
-      + activeRight[requestedContactIndex];
+    const contactTotal = activeTotal[requestedContactIndex] === 0 ? 0
+      : activeMidline[requestedContactIndex] + activeLeft[requestedContactIndex] + activeRight[requestedContactIndex];
     minimumContactArea = Math.min(minimumContactArea, contactTotal);
     peakContactStrength = Math.max(
       peakContactStrength,
-      1 - smoothstep01((contactTotal - 0.006) / 0.044)
+      nasalContactStrength(contactTotal)
     );
   };
 
@@ -11554,6 +12111,7 @@ function synthesizeCoronalMultiChannelNasalOralTubeCore(oralAreas, nasalAreas, o
   const incomingAt = (port) => port.endpoint === 0 ? waveToA[port.edge] : waveToB[port.edge];
   const sendFrom = (port, outgoing) => {
     const edge = port.edge;
+    if (edgeArea[edge] === 0) return;
     const mix = edgeWallMix[edge];
     const relaxation = edgeWallRelaxation[edge];
     if (port.endpoint === 0) {
@@ -11737,7 +12295,7 @@ function tubeTerminalRadiationModel(lossParams, sampleRate, nasal = false, apert
   const highDamping = clamp(lossParams.high_frequency_damping ?? 0, 0, 1);
   const broadening = clamp(lossParams.resonance_broadening ?? 0, 0, 1);
   const smoothing = clamp(lossParams.lip_radiation_smoothing ?? 0, 0, 1);
-  if (!Number.isFinite(Number(apertureAreaCm2)) || Number(apertureAreaCm2) <= 0) {
+  if (apertureAreaCm2 == null || !Number.isFinite(Number(apertureAreaCm2)) || Number(apertureAreaCm2) < 0) {
     const referenceDifferentiatorPole = clamp(
       (nasal ? 0.955 : 0.945) - highDamping * 0.1 - broadening * 0.035,
       nasal ? 0.8 : 0.76,
@@ -11756,10 +12314,10 @@ function tubeTerminalRadiationModel(lossParams, sampleRate, nasal = false, apert
     };
   }
   const fallbackArea = nasal ? 0.9 : 2.1;
-  const areaCm2 = clamp(Number(apertureAreaCm2) || fallbackArea, 0.08, 12);
+  const areaCm2 = apertureAreaCm2 === 0 ? 0 : clamp(Number(apertureAreaCm2) || fallbackArea, 0.08, 12);
   const equivalentRadiusM = Math.sqrt(areaCm2 / Math.PI) * 0.01;
   const radiationCornerHz = clamp(
-    343 / (2 * Math.PI * equivalentRadiusM) * (nasal ? 1.12 : 0.92),
+    343 / (2 * Math.PI * Math.max(1e-9, equivalentRadiusM)) * (nasal ? 1.12 : 0.92),
     nasal ? 1700 : 1200,
     nasal ? 9500 : 8000
   );
@@ -12260,6 +12818,10 @@ function buildFormantBandwidthRegularizationModel(areaFunction, sampleRate, tube
   });
   const spectrum = sampledMagnitudeSpectrum(impulse, sampleRate, 100, Math.min(4500, sampleRate * 0.42), 10);
   const measuredResonances = selectResonancePeaks(spectrum, 180, 10);
+  return matchFormantBandwidths(targetFrequencies, targetBandwidths, measuredResonances, sampleRate, strength);
+}
+
+function matchFormantBandwidths(targetFrequencies, targetBandwidths, measuredResonances, sampleRate, strength) {
   const used = new Set();
   const corrections = [];
   for (let index = 0; index < Math.min(4, targetFrequencies.length, targetBandwidths.length); index++) {
@@ -12407,26 +12969,6 @@ function peakingEqualizerCoefficients(sampleRate, frequencyHz, q, gainDb) {
     a1: (-2 * cosOmega) / a0,
     a2: (1 - alpha / amplitude) / a0,
   };
-}
-
-function applyBiquadInPlace(samples, coefficients) {
-  let x1 = 0;
-  let x2 = 0;
-  let y1 = 0;
-  let y2 = 0;
-  for (let index = 0; index < samples.length; index++) {
-    const x0 = samples[index];
-    const y0 = coefficients.b0 * x0
-      + coefficients.b1 * x1
-      + coefficients.b2 * x2
-      - coefficients.a1 * y1
-      - coefficients.a2 * y2;
-    samples[index] = Number.isFinite(y0) ? y0 : 0;
-    x2 = x1;
-    x1 = x0;
-    y2 = y1;
-    y1 = y0;
-  }
 }
 
 function applyHighOrderModalCorrection(samples, sampleRate, areaFunction, strength = 1) {
@@ -12745,11 +13287,342 @@ function applyOnePoleLowpassBlend(samples, sampleRate, cutoffHz, mix) {
   }
 }
 
+// Only numbers and filter coefficients cross the audio-thread boundary.
+function buildLiveVowelParameters(vowel = selectedVowel(), sampleRate = currentOutputSampleRate()) {
+  const constraints = state.constraints;
+  const geometry = state.vocalTractGeometry ?? buildVocalTractGeometry();
+  const motor = currentArticulationMotorProfile(constraints);
+  const area = buildTubeAreaFunction(geometry, vowel, sampleRate, motor);
+  const stages = physicalAuditionStagesFromUi();
+  const tension = constraints.baseline_muscle_tension?.center ?? 1;
+  const glottal = currentGlottalSourceParams(constraints, tension);
+  const closure = glottalClosureProxyFromOpenQuotient(glottal.open_quotient);
+  const respiration = currentRespiratoryProfile(constraints);
+  const losses = currentTubeLossParams(constraints);
+  const areas = area.areas_cm2;
+  const loss = buildTubeDistributedLossModel(losses, sampleRate, areas.length, stages.distributed_loss);
+  const filters = [];
+  const lowpassBlend = (key, frequency, mix) => {
+    const pole = Math.exp(-2 * Math.PI * clamp(frequency, 60, sampleRate * 0.45) / sampleRate);
+    filters.push({ key, b0: 1 - mix * pole, b1: -(1 - mix) * pole, b2: 0, a1: -pole, a2: 0 });
+  };
+  if (stages.output_conditioning) {
+    lowpassBlend("output", 9400 - losses.high_frequency_damping * 2200 - losses.wall_compliance * 650,
+      losses.high_frequency_damping * 0.045 + losses.wall_compliance * 0.015);
+    lowpassBlend("warmth", 1450, losses.wall_compliance * 0.006);
+  }
+  if (stages.resonance_bandwidth) {
+    const peaks = staticTubeResonancesForAreas(areas, sampleRate, constraints,
+      { resolutionFactor: 1, distributedLoss: stages.distributed_loss, measureBandwidth: true });
+    const reference = area.formant_target_reference;
+    const model = matchFormantBandwidths(reference.target_formants_hz ?? [], reference.bandwidths_hz ?? [], peaks, sampleRate, 1);
+    for (const correction of model.corrections) filters.push({ key: "formant" + correction.formant, ...correction.coefficients });
+  }
+  if (stages.side_branches) {
+    for (const branch of buildSideBranchLossModel(constraints, vowel, geometry, area).branches) {
+      if (branch.filter === "peaking") filters.push({ key: branch.key, ...makeBiquad("peaking", branch.frequency_hz, branch.q, branch.gain_db, sampleRate) });
+      else if (branch.filter === "lowpass_blend") lowpassBlend(branch.key, branch.cutoff_hz, branch.mix);
+    }
+  }
+  if (stages.body_resonance) {
+    const body = bodyResonanceModelMetadata(constraints);
+    const wet = body.coupling;
+    const c = makeBiquad("peaking", body.frequency_hz, body.q, body.gain_db, sampleRate);
+    filters.push({ key: "body", ...c, b0: 1 - wet + wet * c.b0, b1: (1 - wet) * c.a1 + wet * c.b1, b2: (1 - wet) * c.a2 + wet * c.b2 });
+  }
+  if (stages.higher_order_modes) {
+    for (const [index, mode] of buildHighOrderModalCorrectionModel(area, sampleRate).modes.entries()) {
+      filters.push({ key: "mode" + index, ...peakingEqualizerCoefficients(sampleRate, mode.frequency_hz, mode.q, mode.gain_db) });
+    }
+  }
+  return {
+    sampleRate, vowel,
+    f0: clamp(currentDerivedF0(constraints), 45, 520), pressure: respiration.effective_pressure_pa,
+    support: respiration.effective_support, precision: motor.motor_control_precision,
+    closure, tension, glottal, stages, areas, loss, filters,
+    hydraulic: hydraulicLossScalesFromAreaFunction(area),
+    radiation: tubeTerminalRadiationModel(losses, sampleRate, false, areas.at(-1)),
+    interaction: tubeSourceTractCouplingModel({ effectiveClosure: closure, sourceTractCouplingEnabled: stages.source_tract_coupling }, sampleRate),
+    amplitude: currentVowelReference(vowel, area.vocal_tract_length_cm).amplitude,
+  };
+}
+
+// Fixed-geometry segment of a continuous Kelly–Lochbaum tract. When the user
+// edits its geometry, the new tract inherits the travelling waves at the same
+// relative positions, including when the section count changes with length.
+function createLiveVowelTract(params, previous) {
+  const { areas, loss, radiation, filters } = params;
+  const count = areas.length;
+  const copyWave = old => {
+    const wave = new Float32Array(count + 1);
+    if (old) {
+      for (let i = 0; i <= count; i++) {
+        const at = i / count * (old.length - 1), first = Math.floor(at);
+        wave[i] = old[first] + (at - first) * (old[Math.min(first + 1, old.length - 1)] - old[first]);
+      }
+    }
+    return wave;
+  };
+  const memory = {
+    right: copyWave(previous?.right), left: copyWave(previous?.left),
+    wallRight: copyWave(previous?.wallRight), wallLeft: copyWave(previous?.wallLeft),
+    boundaryRight: copyWave(previous?.boundaryRight), boundaryLeft: copyWave(previous?.boundaryLeft),
+    lip: previous?.lip ?? 0, radiated: previous?.radiated ?? 0,
+  };
+  let right = memory.right, left = memory.left;
+  let nextRight = new Float32Array(count + 1), nextLeft = new Float32Array(count + 1);
+  const reflection = new Float64Array(count), gain = new Float64Array(count);
+  const wallMix = new Float64Array(count + 1), boundaryMix = new Float64Array(count + 1);
+  const damping = loss.per_section_gain;
+  const lipReflection = clamp(-0.92 + Math.min(0.2, areas[count - 1] * 0.022), -0.93, -0.66);
+  const glottalReflection = clamp(0.64 + params.closure * 0.3, 0.52, 0.96);
+  const meanArea = areas.reduce((sum, a) => sum + Math.max(0.05, a), 0) / count;
+  updateWallComplianceMix(areas, meanArea, loss.wall_memory_mix, params.hydraulic, wallMix);
+  for (let i = 1; i <= count; i++) {
+    boundaryMix[i] = clamp(loss.boundary_layer_mix_per_section * params.hydraulic[i - 1], 0, 0.045);
+    if (i < count) {
+      const a = Math.max(0.04, areas[i - 1]), b = Math.max(0.04, areas[i]);
+      reflection[i] = clamp((a - b) / (a + b), -0.94, 0.94);
+      gain[i] = damping * (1 - loss.discontinuity_loss_scale * Math.abs(reflection[i]));
+    }
+  }
+  const z1 = new Float64Array(filters.length), z2 = new Float64Array(filters.length);
+  memory.filterKeys = filters.map(c => c.key);
+  memory.z1 = z1;
+  memory.z2 = z2;
+  for (let i = 0; i < filters.length; i++) {
+    const old = previous?.filterKeys.indexOf(filters[i].key) ?? -1;
+    if (old >= 0) { z1[i] = previous.z1[old]; z2[i] = previous.z2[old]; }
+  }
+  const injection = previous ? { ...previous.injection } : { returnPressureFast: 0, returnPressureSlow: 0 };
+  memory.injection = injection;
+  return {
+    memory,
+    step(source, selfMix) {
+      const r0 = left[0];
+      const prescribed = sourceTractCoupledInjection(source, r0, glottalReflection, injection, params.interaction);
+      nextRight[1] = (prescribed * (1 - selfMix) + (source + glottalReflection * r0) * selfMix) * damping;
+      nextLeft[count - 1] = lipReflection * right[count] * damping;
+      for (let j = 1; j < count; j++) {
+        const r = reflection[j], forward = right[j], backward = left[j];
+        nextLeft[j - 1] = (r * forward + (1 - r) * backward) * gain[j];
+        nextRight[j + 1] = ((1 + r) * forward - r * backward) * gain[j];
+      }
+      const { wallRight, wallLeft, boundaryRight, boundaryLeft } = memory;
+      for (let j = 1; j <= count; j++) {
+        let f = nextRight[j], b = nextLeft[j];
+        wallRight[j] += loss.wall_memory_relaxation * (f - wallRight[j]);
+        wallLeft[j] += loss.wall_memory_relaxation * (b - wallLeft[j]);
+        f += wallMix[j] * (wallRight[j] - f);
+        b += wallMix[j] * (wallLeft[j] - b);
+        boundaryRight[j] += loss.boundary_layer_relaxation * (f - boundaryRight[j]);
+        boundaryLeft[j] += loss.boundary_layer_relaxation * (b - boundaryLeft[j]);
+        nextRight[j] = f + boundaryMix[j] * (boundaryRight[j] - f);
+        nextLeft[j] = b + boundaryMix[j] * (boundaryLeft[j] - b);
+      }
+      const lastLip = memory.lip;
+      memory.lip += radiation.flow_smoothing_alpha * ((1 - lipReflection) * right[count] - lastLip);
+      memory.radiated = memory.lip - lastLip * radiation.differentiator_memory + radiation.output_memory * memory.radiated;
+      const oldR = right, oldL = left;
+      right = memory.right = nextRight; left = memory.left = nextLeft;
+      nextRight = oldR; nextLeft = oldL;
+      let sample = memory.radiated * (0.68 * params.amplitude);
+      for (let j = 0; j < filters.length; j++) {
+        const c = filters[j], filtered = c.b0 * sample + z1[j];
+        z1[j] = c.b1 * sample - c.a1 * filtered + z2[j];
+        z2[j] = c.b2 * sample - c.a2 * filtered;
+        sample = filtered;
+      }
+      return sample;
+    },
+  };
+}
+
+function createLiveVowelKernel(sampleRate, initialParams) {
+  let target = initialParams, tract = createLiveVowelTract(target), previous = null;
+  const transition = Math.max(1, Math.round(0.02 * sampleRate));
+  let fade = 0, waiting = null, sampleIndex = 0, phase = 0, seed = 1;
+  let f0 = target.f0, pressure = target.pressure, support = target.support, closure = target.closure;
+  const glottal = { ...target.glottal };
+  const keys = Object.keys(glottal);
+  const drive = { envelope: 1, f0_scale: 1, pressure_scale: 1, amplitude_scale: 1, open_quotient_delta: 0 };
+  const baseGap = 0.54 - 0.55 * 0.24;
+  const oscillator = createReducedTwoMassGlottalOscillator({
+    f0: 200, pressure: 900, respiratorySupport: 1, effectiveClosure: 0.55, motorControlPrecision: 1,
+    glottalParams: glottal, sourceSpectralShapeEnabled: false, sustainedDrive: { sample: () => drive },
+  }, sampleRate);
+  const lfState = { lastRawFlow: 0, smoothedFlow: 0, lastSmoothedFlow: 0 };
+  const lfOptions = { sampleRate };
+  let tilt1 = 0, tilt2 = 0, tiltAlpha = 1, tiltMix = 0, lfPitch = f0, lfGain = 1;
+  let jitter = 0, shimmer = 0;
+  let selfMix = Number(target.stages.self_oscillating_source), shapeMix = Number(target.stages.source_spectral_shape);
+  const controlStride = 16;
+  const smoothing = -Math.expm1(-controlStride / (sampleRate * 0.015));
+  // Match each vowel once, then retain its gain while the user adjusts the voice.
+  const firstEstimate = Math.round(sampleRate * 0.025);
+  const measurementLength = Math.round(sampleRate * 0.12);
+  const gainSmoothing = -Math.expm1(-1 / (sampleRate * 0.018));
+  let meter = createAuditionLevelMeter(sampleRate);
+  let settling = -1, measured = 0, energy = 0;
+  let auditionGain = 1, targetGain = 1;
+  const startUpdate = params => {
+    if (params.vowel !== target.vowel) {
+      meter = createAuditionLevelMeter(sampleRate);
+      settling = -1;
+      measured = 0;
+      energy = 0;
+      targetGain = auditionGain;
+    }
+    previous = tract;
+    tract = createLiveVowelTract(params, previous.memory);
+    target = params;
+    fade = transition;
+  };
+  function updateControls() {
+    f0 += smoothing * (target.f0 - f0);
+    pressure += smoothing * (target.pressure - pressure);
+    support += smoothing * (target.support - support);
+    closure += smoothing * (target.closure - closure);
+    selfMix += smoothing * (Number(target.stages.self_oscillating_source) - selfMix);
+    shapeMix += smoothing * (Number(target.stages.source_spectral_shape) - shapeMix);
+    for (const key of keys) glottal[key] += smoothing * (target.glottal[key] - glottal[key]);
+    const time = sampleIndex / sampleRate;
+    const instability = Math.max(0, 1 - target.precision);
+    const dynamics = Number(target.stages.phonation_dynamics);
+    const pulse = dynamics * ((0.008 + instability * 0.009) * Math.sin(2 * Math.PI * 1.7 * time + 0.37)
+      + (0.0025 + instability * 0.004) * Math.sin(2 * Math.PI * 4.8 * time + 1.11));
+    lfPitch = f0 * (1 + jitter + 0.16 * pulse + dynamics * (0.0018 + instability * 0.0045) * Math.sin(2 * Math.PI * 4.8 * time + 0.63));
+    drive.f0_scale = lfPitch / 200;
+    drive.pressure_scale = clamp(pressure / 900, 0.25, 2.2) * (1 + pulse);
+    drive.open_quotient_delta = (0.54 - closure * 0.24 - baseGap) / 0.7 - pulse * 0.035;
+    drive.amplitude_scale = (0.86 + support * 0.14) * Math.sqrt(1 + pulse) * (1 + shimmer);
+    lfGain = Math.min(1.35, drive.pressure_scale * (0.86 + support * 0.14)) * 0.145 * (1 + shimmer);
+    tiltAlpha = glottalTiltAlpha(sampleRate, glottal.spectral_tilt_db);
+    tiltMix = glottalTiltCascadeMix(glottal.spectral_tilt_db) * (1 - 0.66 * selfMix);
+  }
+  return {
+    update(params) { waiting = params; },
+    render(out) {
+      for (let i = 0; i < out.length; i++, sampleIndex++) {
+        if (!fade && waiting) { startUpdate(waiting); waiting = null; }
+        if (sampleIndex % controlStride === 0) updateControls();
+        const mix = fade ? 1 - fade / transition : 1;
+        const returnWave = fade ? previous.memory.left[0] * (1 - mix) + tract.memory.left[0] * mix : tract.memory.left[0];
+        const self = oscillator.step(target.stages.source_tract_coupling ? returnWave : 0, sampleIndex);
+        phase += lfPitch / sampleRate;
+        if (phase >= 1) {
+          phase -= 1;
+          const instability = Math.max(0, 1 - target.precision);
+          jitter += 0.34 * ((seed / 0xffffffff * 2 - 1) * 0.0045 * instability - jitter);
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          shimmer += 0.31 * ((seed / 0xffffffff * 2 - 1) * 0.022 * instability - shimmer);
+        }
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const noise = (seed / 0xffffffff * 2 - 1) * glottal.breathiness * (phase < glottal.open_quotient ? 0.55 : 0.14)
+          * Math.sqrt(PREVIEW_REFERENCE_SAMPLE_RATE / sampleRate);
+        const lf = lfGain * glottalVolumeVelocitySample(lfLikeGlottalFlow(phase, glottal), lfState, glottal, closure, noise, 0.62, lfOptions);
+        let source = self * selfMix + lf * (1 - selfMix);
+        tilt1 += tiltAlpha * (source - tilt1);
+        tilt2 += tiltAlpha * (tilt1 - tilt2);
+        source += shapeMix * (1 - 0.4 * selfMix) * (tilt1 * (1 - tiltMix) + tilt2 * tiltMix - source);
+        let sample = tract.step(source, selfMix);
+        if (fade) {
+          sample = previous.step(source, selfMix) * (1 - mix) + sample * mix;
+          if (--fade === 0) previous = null;
+        }
+        sample = 0.9 * Math.tanh(sample * 48);
+        if (measured < measurementLength) {
+          const weighted = meter.sample(sample);
+          if (settling < 0) {
+            if (Math.abs(weighted) > 0.001) settling = transition;
+          } else if (settling > 0) settling--;
+          else {
+            energy += weighted * weighted;
+            measured++;
+            if (measured >= firstEstimate && (measured % 256 === 0 || measured === measurementLength)) {
+              const rms = Math.sqrt(energy / measured);
+              if (rms > 0.001) targetGain = Math.min(12, AUDITION_TARGET_RMS / rms);
+              else if (measured === measurementLength) {
+                // Restart on voiced input when an interrupted window contains only silence.
+                settling = -1;
+                measured = 0;
+                energy = 0;
+              }
+            }
+          }
+        }
+        auditionGain += gainSmoothing * (targetGain - auditionGain);
+        out[i] = clamp(sample * auditionGain, -AUDITION_PEAK_LIMIT, AUDITION_PEAK_LIMIT);
+      }
+    },
+  };
+}
+
+function liveVowelKernelSource() {
+  const functions = [clamp, smoothstep01, sampleRateAdjustedAlpha, glottalTiltAlpha, glottalTiltCascadeMix,
+    createPhonationDriveModel, createReducedTwoMassGlottalOscillator, lfLikeGlottalFlow, glottalVolumeVelocitySample,
+    sourceTractCoupledInjection, updateWallComplianceMix, createAuditionLevelMeter, createLiveVowelTract, createLiveVowelKernel];
+  return `const PREVIEW_REFERENCE_SAMPLE_RATE = ${PREVIEW_REFERENCE_SAMPLE_RATE};\n`
+    + `const AUDITION_TARGET_RMS = ${AUDITION_TARGET_RMS}, AUDITION_PEAK_LIMIT = ${AUDITION_PEAK_LIMIT};\n`
+    + functions.map(fn => fn.toString()).join("\n");
+}
+
 function normalize(samples, peak) {
   let max = 0;
   for (const s of samples) max = Math.max(max, Math.abs(s));
   if (max < 1e-6) return;
   const gain = peak / max;
+  for (let i = 0; i < samples.length; i++) samples[i] *= gain;
+}
+
+function createAuditionLevelMeter(sampleRate) {
+  // K-weighting is used for measurement only. Both stages keep their state across live audio blocks.
+  function biquad(b0, b1, b2, a1, a2) {
+    let z1 = 0, z2 = 0;
+    return input => {
+      const output = b0 * input + z1;
+      z1 = b1 * input - a1 * output + z2;
+      z2 = b2 * input - a2 * output;
+      return output;
+    };
+  }
+  const shelfK = Math.tan(Math.PI * 1681.97445 / sampleRate);
+  const shelfK2 = shelfK * shelfK;
+  const shelfBandwidth = shelfK / 0.70717524;
+  const shelfDen = 1 + shelfBandwidth + shelfK2;
+  const highGain = 10 ** (3.99984385 / 20);
+  const shelfMid = highGain ** 0.49966677 * shelfBandwidth;
+  const shelf = biquad(
+    (highGain + shelfMid + shelfK2) / shelfDen,
+    2 * (shelfK2 - highGain) / shelfDen,
+    (highGain - shelfMid + shelfK2) / shelfDen,
+    2 * (shelfK2 - 1) / shelfDen,
+    (1 - shelfBandwidth + shelfK2) / shelfDen
+  );
+  const hpK = Math.tan(Math.PI * 38.13547 / sampleRate);
+  const hpK2 = hpK * hpK;
+  const hpBandwidth = hpK / 0.50032704;
+  const hpDen = 1 + hpBandwidth + hpK2;
+  const highpass = biquad(1, -2, 1, 2 * (hpK2 - 1) / hpDen, (1 - hpBandwidth + hpK2) / hpDen);
+  return { sample: input => highpass(shelf(input)) };
+}
+
+function matchAuditionLevel(samples, sampleRate) {
+  const meter = createAuditionLevelMeter(sampleRate);
+  // Measure the sustained portion, then apply one gain to the whole token, including consonants and fades.
+  const start = Math.floor(samples.length * 0.24);
+  const end = Math.ceil(samples.length * 0.76);
+  let energy = 0, peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    peak = Math.max(peak, Math.abs(samples[i]));
+    if (i < end) {
+      const weighted = meter.sample(samples[i]);
+      if (i >= start) energy += weighted * weighted;
+    }
+  }
+  if (peak < 1e-6) return;
+  const rms = Math.sqrt(energy / (end - start));
+  const gain = Math.min(rms > 1e-6 ? AUDITION_TARGET_RMS / rms : 1, AUDITION_PEAK_LIMIT / peak);
   for (let i = 0; i < samples.length; i++) samples[i] *= gain;
 }
 
@@ -12811,11 +13684,12 @@ function physicalBandwidthAuditionAudio() {
 }
 
 async function playPhysicalBandwidthVariant(cutoffHz = null) {
+  stopLiveVowelPlayback();
   const audio = physicalBandwidthAuditionAudio();
   const samples = cutoffHz
     ? windowedSincLowpassCopy(audio.samples, audio.sampleRate, cutoffHz, 161)
     : new Float32Array(audio.samples);
-  normalize(samples, 0.92);
+  matchAuditionLevel(samples, audio.sampleRate);
   await playAudioSamples(samples, audio.sampleRate);
 }
 
@@ -12849,17 +13723,767 @@ function windowedSincLowpassCopy(samples, sampleRate, cutoffHz, tapCount = 161) 
   return out;
 }
 
+// A session owns its audio resources until its short release has finished.
+// An earlier session's asynchronous completion must never close its successor.
+let liveVowelSession = null;
+let vowelSignalMonitor = null;
+const sampleAuditions = new Set();
+const liveVowelModuleUrl = typeof document === "undefined" ? null : document.currentScript?.src;
+
+const SIGNAL_FFT_SIZE = 2048;
+const SIGNAL_MEL_BANDS = 80;
+const SIGNAL_MAX_HZ = 12000;
+const SIGNAL_ROWS_PER_SECOND = 30;
+const SIGNAL_HISTORY_ROWS = 3 * SIGNAL_ROWS_PER_SECOND;
+// Mel-band intensity from −80 dBFS to 0 dBFS, shared by the image and its key.
+const MEL_LEVEL_COLORS = [[19, 27, 36], [43, 67, 108], [42, 125, 150], [85, 191, 167], [255, 219, 129]];
+const signalMelFraction = hz => Math.log1p(hz / 700) / Math.log1p(SIGNAL_MAX_HZ / 700);
+
+// The sweep starts at a rising crossing. A one-cycle PCM template identifies
+// the same crossing when several harmonics cross zero within each pitch period.
+function findVowelSweepTrigger(samples, sampleRate, f0, start, end, previousTemplate) {
+  const last = (samples?.length ?? 0) - 1;
+  if (!Number.isSafeInteger(last) || last < 1) return 0;
+  const lower = clamp(Number.isFinite(start) ? start : 0, 0, last);
+  const upper = clamp(Number.isFinite(end) ? end : last, lower, last);
+  const period = sampleRate / f0;
+  if (!Number.isFinite(period) || period < 2 || f0 <= 0 || upper <= lower) return lower;
+  const scanStart = Math.max(0, Math.ceil(lower) - 1);
+  const scanEnd = Math.min(last, Math.floor(upper) + 1);
+  let low = Infinity, high = -Infinity;
+  for (let i = scanStart; i <= scanEnd; i++) {
+    if (!Number.isFinite(samples[i])) continue;
+    low = Math.min(low, samples[i]);
+    high = Math.max(high, samples[i]);
+  }
+  const span = high - low;
+  if (!(span > 1e-7)) return lower;
+  const level = low <= 0 && high >= 0 ? 0 : (low + high) * 0.5;
+  const templateLength = previousTemplate?.length ?? 0;
+  const taps = Math.min(128, templateLength);
+  let referenceSum = 0, referenceSquares = 0;
+  for (let k = 0; k < taps; k++) {
+    const value = previousTemplate[Math.floor(k * templateLength / taps)];
+    referenceSum += value;
+    referenceSquares += value * value;
+  }
+  const referenceEnergy = taps >= 4 ? referenceSquares - referenceSum * referenceSum / taps : 0;
+  const radius = Math.max(1, Math.min(last, Math.round(period / 9)));
+  let best = lower, bestScore = -Infinity;
+  for (let i = scanStart; i < scanEnd; i++) {
+    const a = samples[i], b = samples[i + 1];
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !(a <= level && b > level)) continue;
+    const crossing = i + (level - a) / (b - a);
+    if (!(crossing >= lower && crossing <= upper)) continue;
+    // Prefer the rise through a substantial lobe over a small ripple or noise.
+    let trough = a, crest = b;
+    for (let j = 1; j <= 8; j++) {
+      const offset = Math.round(radius * j / 8);
+      const before = samples[Math.max(0, i - offset)];
+      const after = samples[Math.min(last, i + 1 + offset)];
+      if (Number.isFinite(before)) trough = Math.min(trough, before);
+      if (Number.isFinite(after)) crest = Math.max(crest, after);
+    }
+    const excursion = Math.min(1, (crest - trough) / span);
+    const slope = Math.atan((b - a) * period / span) / (Math.PI / 2);
+    const shape = 0.7 * excursion + 0.3 * slope;
+    let score = shape;
+    if (referenceEnergy > 1e-12 && crossing + period <= last) {
+      let sum = 0, squares = 0, dot = 0;
+      for (let k = 0; k < taps; k++) {
+        const index = Math.floor(k * templateLength / taps);
+        const position = crossing + period * index / templateLength;
+        const j = Math.floor(position);
+        const value = samples[j] + (position - j) * (samples[j + 1] - samples[j]);
+        sum += value;
+        squares += value * value;
+        dot += value * previousTemplate[index];
+      }
+      const energy = squares - sum * sum / taps;
+      if (energy > 1e-12) {
+        const correlation = (dot - sum * referenceSum / taps) / Math.sqrt(energy * referenceEnergy);
+        // Favor the previous phase even as gain changes; use shape to break ties.
+        score = 1 + correlation + 0.025 * shape;
+      }
+    }
+    if (score > bestScore) { bestScore = score; best = crossing; }
+  }
+  return best;
+}
+
+// The scope, FFT and mel filter bank all read the same window of output PCM.
+function createVowelSignalAnalysis(sampleRate) {
+  const size = SIGNAL_FFT_SIZE;
+  const samples = new Float32Array(size);
+  const real = new Float32Array(size), imag = new Float32Array(size);
+  const window = new Float32Array(size), reversed = new Uint16Array(size);
+  const cos = new Float32Array(size / 2), sin = new Float32Array(size / 2);
+  const power = new Float32Array(size / 2 + 1), decibels = new Float32Array(power.length);
+  const melDb = new Float32Array(SIGNAL_MEL_BANDS);
+  for (let i = 0; i < size; i++) {
+    window[i] = 0.5 * (1 - Math.cos(2 * Math.PI * i / size));
+    reversed[i] = (reversed[i >> 1] >> 1) | ((i & 1) * size / 2);
+    if (i < size / 2) {
+      cos[i] = Math.cos(-2 * Math.PI * i / size);
+      sin[i] = Math.sin(-2 * Math.PI * i / size);
+    }
+  }
+  const melEdges = Array.from({ length: SIGNAL_MEL_BANDS + 2 }, (_, i) =>
+    700 * Math.expm1(i / (SIGNAL_MEL_BANDS + 1) * Math.log1p(SIGNAL_MAX_HZ / 700)));
+  const filters = Array.from({ length: SIGNAL_MEL_BANDS }, (_, band) => {
+    const [low, center, high] = melEdges.slice(band, band + 3);
+    const start = Math.ceil(low * size / sampleRate);
+    const stop = Math.min(size / 2, Math.floor(high * size / sampleRate));
+    const weights = [];
+    for (let bin = start; bin <= stop; bin++) {
+      const hz = bin * sampleRate / size;
+      weights.push(Math.max(0, Math.min((hz - low) / (center - low), (high - hz) / (high - center))));
+    }
+    return { start, weights, weightSum: weights.reduce((sum, w) => sum + w, 0) || 1 };
+  });
+  function analyzeFrame() {
+    for (let i = 0; i < size; i++) real[reversed[i]] = samples[i] * window[i];
+    imag.fill(0);
+    for (let span = 2; span <= size; span *= 2) {
+      const half = span / 2, step = size / span;
+      for (let base = 0; base < size; base += span) {
+        for (let j = 0; j < half; j++) {
+          const a = base + j, b = a + half, k = j * step;
+          const r = real[b] * cos[k] - imag[b] * sin[k];
+          const v = real[b] * sin[k] + imag[b] * cos[k];
+          real[b] = real[a] - r; imag[b] = imag[a] - v;
+          real[a] += r; imag[a] += v;
+        }
+      }
+    }
+    for (let bin = 0; bin < power.length; bin++) {
+      // One-sided peak amplitude, corrected for the Hann window's coherent gain.
+      const scale = (bin === 0 || bin === size / 2 ? 2 : 4) / size;
+      power[bin] = (real[bin] * real[bin] + imag[bin] * imag[bin]) * scale * scale;
+      decibels[bin] = 10 * Math.log10(Math.max(1e-10, power[bin]));
+    }
+    filters.forEach(({ start, weights, weightSum }, band) => {
+      let weightedPower = 0;
+      for (let i = 0; i < weights.length; i++) weightedPower += weights[i] * power[start + i];
+      melDb[band] = 10 * Math.log10(Math.max(1e-10, weightedPower / weightSum));
+    });
+  }
+  return { samples, decibels, melDb, analyzeFrame, sampleRate };
+}
+
+function createVowelSweepView(canvas) {
+  const viewport = document.getElementById("vowelScopeViewport");
+  const speed = document.getElementById("vowelSweepSpeed");
+  const track = viewport.querySelector(".vowel-sweep-track");
+  const axes = document.createElementNS(svgNamespace, "svg");
+  axes.classList.add("vowel-signal-axes");
+  axes.setAttribute("aria-hidden", "true");
+  canvas.after(axes);
+  const context = canvas.getContext("2d");
+  const left = 44, right = 12, top = 11, bottom = 11;
+  const cssPixelsPerMm = 96 / 25.4;
+  let pixelsPerSecond = Number(speed.value) * cssPixelsPerMm;
+  let pcm = null, captureRate = 0, trigger = 0, count = 0;
+  let fullRecording = false, alignWhenVisible = false;
+  let frame = 0, axesKey = "";
+
+  function sizeTrack() {
+    // Only the scrollbar track spans the capture. The drawing buffer is one viewport wide.
+    const firstSample = fullRecording ? 0 : trigger;
+    const duration = count > 1 ? (count - 1 - firstSample) / captureRate : 0;
+    const width = Math.ceil(left + duration * pixelsPerSecond + right);
+    track.style.width = width + "px";
+  }
+  function paint() {
+    frame = 0;
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (width <= left + right || height <= top + bottom) return;
+    const pixelsPerSample = captureRate > 0 ? pixelsPerSecond / captureRate : 0;
+    if (alignWhenVisible) {
+      viewport.scrollLeft = fullRecording ? trigger * pixelsPerSample : 0;
+      alignWhenVisible = false;
+    }
+    const dpr = window.devicePixelRatio || 1;
+    const pixelWidth = Math.round(width * dpr), pixelHeight = Math.round(height * dpr);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    context.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0);
+    const plotWidth = width - left - right, plotHeight = height - top - bottom;
+    const y = amplitude => top + plotHeight * (1 - amplitude) / 2;
+    const key = width + "/" + height;
+    if (key !== axesKey) {
+      axesKey = key;
+      axes.setAttribute("viewBox", `0 0 ${width} ${height}`);
+      axes.replaceChildren();
+      for (const [value, caption] of [[1, "+1"], [0, "0"], [-1, "−1"]]) {
+        const label = document.createElementNS(svgNamespace, "text");
+        label.textContent = caption;
+        label.setAttribute("x", left - 6);
+        label.setAttribute("y", y(value) + 4);
+        label.setAttribute("text-anchor", "end");
+        label.setAttribute("fill", "#b7c3d1");
+        label.setAttribute("font-size", "11.5");
+        axes.append(label);
+      }
+    }
+    context.fillStyle = "#161b21";
+    context.fillRect(0, 0, width, height);
+    context.strokeStyle = "#2a343e";
+    context.lineWidth = 1;
+    context.beginPath();
+    for (const amplitude of [1, 0.5, 0, -0.5, -1]) {
+      context.moveTo(left, y(amplitude)); context.lineTo(width - right, y(amplitude));
+    }
+    for (let i = 0; i <= 8; i++) {
+      const x = left + plotWidth * i / 8;
+      context.moveTo(x, top); context.lineTo(x, height - bottom);
+    }
+    context.stroke();
+    if (!pcm || count < 2) return;
+
+    const first = (fullRecording ? 0 : trigger) + viewport.scrollLeft / pixelsPerSample;
+    const last = Math.min(count - 1, first + plotWidth / pixelsPerSample);
+    if (last <= first) return;
+    const sampleAt = index => {
+      const i = Math.floor(index), t = index - i;
+      return pcm[i] + t * (pcm[Math.min(i + 1, count - 1)] - pcm[i]);
+    };
+    context.save();
+    context.beginPath(); context.rect(left, top, plotWidth, plotHeight); context.clip();
+    context.strokeStyle = "#70d3b8";
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.moveTo(left, y(sampleAt(first)));
+    if (pixelsPerSample >= 0.5) {
+      for (let i = Math.floor(first) + 1; i <= last; i++) {
+        context.lineTo(left + (i - first) * pixelsPerSample, y(pcm[i]));
+      }
+    } else {
+      // Retain peaks when many samples share a screen column.
+      let i = Math.floor(first) + 1;
+      for (let column = 0; i <= last; column++) {
+        const end = Math.min(Math.floor(last), Math.floor(first + (column + 1) / pixelsPerSample));
+        const x = left + (column + 0.5);
+        let low = i, high = i;
+        for (; i <= end; i++) {
+          if (pcm[i] < pcm[low]) low = i;
+          if (pcm[i] > pcm[high]) high = i;
+        }
+        context.lineTo(x, y(pcm[Math.min(low, high)]));
+        context.lineTo(x, y(pcm[Math.max(low, high)]));
+      }
+    }
+    context.lineTo(left + (last - first) * pixelsPerSample, y(sampleAt(last)));
+    context.stroke();
+    context.restore();
+  }
+  function redraw() {
+    if (!frame) frame = requestAnimationFrame(paint);
+  }
+  viewport.addEventListener("scroll", redraw, { passive: true });
+  speed.addEventListener("change", () => {
+    const offsetSeconds = viewport.scrollLeft / pixelsPerSecond;
+    const triggerSeconds = captureRate > 0 ? trigger / captureRate : 0;
+    const alignedPosition = Math.min(triggerSeconds * pixelsPerSecond, viewport.scrollWidth - viewport.clientWidth);
+    if (fullRecording && Math.abs(viewport.scrollLeft - alignedPosition) < 1) alignWhenVisible = true;
+    pixelsPerSecond = Number(speed.value) * cssPixelsPerMm;
+    sizeTrack();
+    viewport.scrollLeft = offsetSeconds * pixelsPerSecond;
+    redraw();
+  });
+  new ResizeObserver(redraw).observe(viewport);
+  return {
+    redraw,
+    setCapture(samples, sampleRate, start, validCount, includeOnset = false) {
+      if (includeOnset !== fullRecording || (includeOnset && samples !== pcm)) alignWhenVisible = true;
+      fullRecording = includeOnset;
+      pcm = samples;
+      captureRate = sampleRate;
+      count = samples && sampleRate > 0 ? Math.min(samples.length, validCount) : 0;
+      trigger = clamp(start, 0, Math.max(0, count - 1));
+      sizeTrack();
+      redraw();
+    },
+  };
+}
+
+function createSignalPlot(canvas, kind) {
+  const isMel = kind === "mel";
+  const svg = document.createElementNS(svgNamespace, "svg");
+  svg.classList.add("vowel-signal-axes");
+  svg.setAttribute("aria-hidden", "true");
+  canvas.after(svg);
+  const ctx = canvas.getContext("2d");
+  let axisKey = "";
+  function draw(analysis, history) {
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (width < 70 || height < 35) return;
+    const dpr = window.devicePixelRatio || 1;
+    const pixelWidth = Math.round(width * dpr), pixelHeight = Math.round(height * dpr);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth; canvas.height = pixelHeight;
+    }
+    ctx.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0);
+    const left = 51, right = width - 10;
+    const top = isMel ? 13 : 24, bottom = height - (isMel ? 10 : 22);
+    const w = right - left, h = bottom - top;
+    ctx.fillStyle = "#161b21"; ctx.fillRect(0, 0, width, height);
+    if (isMel && analysis) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(history, left, top, w, h);
+    }
+    const xTicks = width < 400 ? [0, 1000, 4000, 12000] : [0, 500, 1000, 2000, 4000, 8000, 12000];
+    const yTicks = isMel ? ["0 s", "−1.5 s", "−3 s"] : ["0", "−40", "−80"];
+    const nextKey = [width, height].join(":");
+    const updateLabels = axisKey !== nextKey;
+    if (updateLabels) {
+      svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+      svg.replaceChildren();
+      axisKey = nextKey;
+    }
+    function label(value, x, y, anchor) {
+      if (!updateLabels) return;
+      const text = document.createElementNS(svgNamespace, "text");
+      text.textContent = value;
+      text.setAttribute("x", x); text.setAttribute("y", y);
+      text.setAttribute("text-anchor", anchor); text.setAttribute("font-size", "11.5");
+      text.setAttribute("fill", "#b7c3d1");
+      svg.append(text);
+    }
+    if (updateLabels && !isMel) {
+      const gradient = document.createElementNS(svgNamespace, "linearGradient");
+      gradient.id = "vowelSpectrumLevelRamp";
+      gradient.setAttribute("x2", "0%");
+      gradient.setAttribute("y1", "100%");
+      gradient.setAttribute("y2", "0%");
+      MEL_LEVEL_COLORS.forEach((rgb, i) => {
+        const stop = document.createElementNS(svgNamespace, "stop");
+        stop.setAttribute("offset", i / (MEL_LEVEL_COLORS.length - 1));
+        stop.setAttribute("stop-color", `rgb(${rgb.join(",")})`);
+        gradient.append(stop);
+      });
+      const key = document.createElementNS(svgNamespace, "rect");
+      key.classList.add("vowel-spectrum-key");
+      key.setAttribute("x", "10"); key.setAttribute("y", top);
+      key.setAttribute("width", "6"); key.setAttribute("height", h);
+      key.setAttribute("rx", "3"); key.setAttribute("fill", "url(#vowelSpectrumLevelRamp)");
+      svg.append(gradient, key);
+      label("dBFS", left - 4, 12, "end");
+    }
+    ctx.strokeStyle = isMel ? "rgba(165,191,207,0.13)" : "#2a343e";
+    ctx.lineWidth = 1; ctx.beginPath();
+    xTicks.forEach((value, i) => {
+      const x = left + w * signalMelFraction(value);
+      if (!isMel) {
+        const final = i === xTicks.length - 1;
+        const name = final ? "12 kHz" : value >= 1000 ? value / 1000 + "k" : String(value);
+        label(name, x, height - 5, final ? "end" : "middle");
+      }
+      ctx.moveTo(x, top); ctx.lineTo(x, bottom);
+    });
+    yTicks.forEach((value, i) => {
+      const y = top + h * i / 2;
+      label(value, left - 6, y + 4, "end");
+      ctx.moveTo(left, y); ctx.lineTo(right, y);
+    });
+    ctx.stroke();
+    if (!analysis || isMel) return;
+    ctx.strokeStyle = "#80bafa";
+    ctx.lineWidth = 1.5; ctx.beginPath();
+    const stop = Math.floor(SIGNAL_MAX_HZ * SIGNAL_FFT_SIZE / analysis.sampleRate);
+    for (let bin = 0; bin <= stop; bin++) {
+      const x = left + w * signalMelFraction(bin * analysis.sampleRate / SIGNAL_FFT_SIZE);
+      const y = top - h * clamp(analysis.decibels[bin], -80, 0) / 80;
+      if (bin === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  return { canvas, draw };
+}
+
+// Publish a stable slice of PCM, with a phase-aligned origin and up to one second
+// of real samples after it. A partial live capture can safely grow at its tail.
+function publishVowelSweep(view, samples, rate, f0, onset, previousTemplate, fullRecording = false) {
+  if (samples.length < 2) return null;
+  const period = Math.round(rate / clamp(f0 || 165, 45, 520));
+  const start = Math.min(onset, Math.max(0, samples.length - period - 2));
+  const end = Math.min(start + 3 * period, Math.max(start, samples.length - period - 2));
+  const trigger = findVowelSweepTrigger(samples, rate, f0, start, end, previousTemplate);
+  if (fullRecording) {
+    view.setCapture(samples, rate, trigger, samples.length, true);
+    return null;
+  }
+  const count = Math.min(samples.length, Math.floor(trigger) + rate + 1);
+  view.setCapture(samples, rate, trigger, count);
+  if (trigger + period + 1 >= samples.length) return null;
+  const template = new Float32Array(period);
+  const index = Math.floor(trigger), t = trigger - index;
+  for (let i = 0; i < period; i++) template[i] = samples[index + i] * (1 - t) + samples[index + i + 1] * t;
+  return template;
+}
+
+function createLiveSweepCapture(view, rate, session, canShowPartial) {
+  const capacity = Math.ceil(rate * 1.12);
+  const buffers = [new Float32Array(capacity), new Float32Array(capacity)];
+  const onset = Math.round(0.025 * rate);
+  let buffer = buffers[0], displayed = null, template = null;
+  let used = 0, lastPartial = 0, progressive = true, params = session.params;
+  let lastFrame = Math.round(session.context.currentTime * rate);
+
+  function restart(showPartial) {
+    if (buffer === displayed) buffer = buffer === buffers[0] ? buffers[1] : buffers[0];
+    used = 0; lastPartial = 0; progressive = showPartial;
+  }
+  function publish() {
+    template = publishVowelSweep(view, buffer.subarray(0, used), rate, params.f0, onset, template);
+    displayed = buffer; lastPartial = used;
+  }
+  return function collect(recent, frame, final = false) {
+    let available = frame - lastFrame;
+    lastFrame = frame;
+    if (params !== session.params) {
+      const vowelChanged = params.vowel !== session.params.vowel;
+      params = session.params;
+      if (vowelChanged) template = null;
+      // During a drag, allow enough new audio to accumulate between restarts.
+      if (vowelChanged || !progressive || used >= rate * 0.12) {
+        restart(true);
+        return;
+      }
+    }
+    if (available < 0 || available > recent.length) {
+      // Samples lost during a suspension must never join two unrelated sweeps.
+      restart(true);
+      available = Math.max(0, Math.min(available, recent.length));
+    }
+    while (available > 0) {
+      const n = Math.min(available, capacity - used), i = recent.length - available;
+      buffer.set(recent.subarray(i, i + n), used);
+      used += n; available -= n;
+      if (used === capacity) { publish(); restart(false); }
+    }
+    const interval = rate * (lastPartial ? 0.10 : 0.065);
+    if (progressive && used >= Math.max(onset + 8, lastPartial + (final ? 1 : interval)) && canShowPartial()) publish();
+  };
+}
+
+function installVowelSignalMonitor() {
+  const scope = document.getElementById("vowelScopePlot");
+  if (!scope) return null;
+  const sweep = createVowelSweepView(scope);
+  const sweepViewport = document.getElementById("vowelScopeViewport");
+  const views = [createSignalPlot(document.getElementById("vowelSpectrumPlot"), "spectrum"),
+    createSignalPlot(document.getElementById("vowelMelPlot"), "mel")];
+  const status = document.getElementById("vowelSignalStatus");
+  const history = document.createElement("canvas");
+  history.width = SIGNAL_MEL_BANDS; history.height = SIGNAL_HISTORY_ROWS;
+  const raster = history.getContext("2d");
+  const pixels = raster.createImageData(history.width, history.height);
+  const colors = Array.from({ length: 256 }, (_, n) => {
+    const pos = n * (MEL_LEVEL_COLORS.length - 1) / 255, i = Math.min(MEL_LEVEL_COLORS.length - 2, Math.floor(pos));
+    return MEL_LEVEL_COLORS[i].map((v, k) => Math.round(v + (MEL_LEVEL_COLORS[i + 1][k] - v) * (pos - i)));
+  });
+  const player = document.getElementById("physicalPreviewAudio");
+  let preview = null, audition = null, input = null, analysis = null, analyser = null;
+  const nodeSamples = new Float32Array(SIGNAL_FFT_SIZE * 8);
+  let lastRow = -1, frame = 0, lastVowel = "", hasFrame = false;
+  let collectSweep = null, shownRecording = null, restingLabel = "試聴待機";
+
+  function showRecording(recording) {
+    if (shownRecording === recording) return;
+    const { samples, sampleRate, f0 } = recording;
+    const onset = Math.min(Math.round(sampleRate * 0.12), Math.floor(samples.length * 0.10));
+    publishVowelSweep(sweep, samples, sampleRate, f0, onset, null, true);
+    shownRecording = recording;
+  }
+
+  function redraw() {
+    if (state.activeTab !== "vowelTab" || document.hidden) return;
+    for (const view of views) view.draw(hasFrame ? analysis : null, history);
+  }
+  function indicate(text) {
+    if (status && status.textContent !== text) status.textContent = text;
+  }
+  function detach() {
+    if (analyser) {
+      if (collectSweep) {
+        analyser.getFloatTimeDomainData(nodeSamples);
+        collectSweep(nodeSamples, Math.round(input.node.context.currentTime * analysis.sampleRate), true);
+        collectSweep = null;
+      }
+      input.node.disconnect(analyser);
+      analyser.disconnect();
+      analyser = null;
+    }
+    cancelAnimationFrame(frame); frame = 0;
+    input = null;
+  }
+  function writeBandLevels(rowOffset) {
+    for (let band = 0; band < history.width; band++) {
+      const color = colors[Math.round(clamp((analysis.melDb[band] + 80) / 80, 0, 1) * 255)];
+      const i = 4 * (rowOffset * history.width + band);
+      pixels.data[i] = color[0]; pixels.data[i + 1] = color[1]; pixels.data[i + 2] = color[2]; pixels.data[i + 3] = 255;
+    }
+  }
+  function tick() {
+    frame = 0;
+    if (!input) return;
+    const time = input.node ? input.node.context.currentTime : player.currentTime;
+    const row = Math.floor(time * SIGNAL_ROWS_PER_SECOND);
+    if (row !== lastRow) {
+      const elapsed = lastRow < 0 || row < lastRow ? 1 : Math.min(row - lastRow, history.height);
+      if (row < lastRow) pixels.data.fill(0);
+      const skip = history.width * 4 * elapsed;
+      pixels.data.copyWithin(skip, 0, pixels.data.length - skip);
+      pixels.data.fill(0, 0, skip);
+      if (analyser) analyser.getFloatTimeDomainData(nodeSamples);
+      const source = analyser ? nodeSamples : input.samples;
+      const rate = analysis.sampleRate;
+      if (collectSweep) collectSweep(nodeSamples, Math.round(time * rate));
+      // Backfill missed animation frames from actual PCM at a fixed time hop.
+      // The live analyser retains about a third of a second across control redraws.
+      let first = row - elapsed + 1;
+      if (analyser) first = Math.max(first, Math.ceil((time - (source.length - SIGNAL_FFT_SIZE) / rate) * SIGNAL_ROWS_PER_SECOND));
+      for (let step = first; step <= row; step++) {
+        const at = step / SIGNAL_ROWS_PER_SECOND;
+        const end = analyser ? source.length - Math.round((time - at) * rate) : Math.min(source.length, Math.round(at * rate));
+        const start = Math.max(0, end - analysis.samples.length);
+        analysis.samples.fill(0, 0, analysis.samples.length - (end - start));
+        analysis.samples.set(source.subarray(start, end), analysis.samples.length - (end - start));
+        analysis.analyzeFrame();
+        writeBandLevels(row - step);
+      }
+      raster.putImageData(pixels, 0, 0);
+      lastRow = row; hasFrame = true;
+      lastVowel = input.params?.vowel ?? input.vowel;
+      restingLabel = `直前の試聴 /${lastVowel}/`;
+      indicate(`${input === liveVowelSession ? "連続再生中" : "再生中"} /${lastVowel}/`);
+      redraw();
+    }
+    frame = requestAnimationFrame(tick);
+  }
+  function sync() {
+    const visible = state.activeTab === "vowelTab" && !document.hidden && scope.clientWidth > 0;
+    const playing = preview && player.src === preview.url && !player.paused && !player.ended;
+    const next = visible ? (liveVowelSession?.node ? liveVowelSession : audition ?? (playing ? preview : null)) : null;
+    if (next === input) { if (!next) { redraw(); sweep.redraw(); } return; }
+    detach();
+    if (!next) {
+      indicate(restingLabel);
+      return;
+    }
+    input = next;
+    const rate = input.node ? input.node.context.sampleRate : input.sampleRate;
+    if (input === liveVowelSession) {
+      let leavingRecording = Boolean(shownRecording);
+      shownRecording = null;
+      collectSweep = createLiveSweepCapture(sweep, rate, input, () => {
+        const allow = leavingRecording || sweepViewport.scrollLeft <= 1;
+        leavingRecording = false;
+        return allow;
+      });
+    } else {
+      showRecording(input);
+    }
+    if (!analysis || analysis.sampleRate !== rate) analysis = createVowelSignalAnalysis(rate);
+    if (input.node) {
+      // Observe a parallel branch. The original node remains connected to the speakers.
+      analyser = input.node.context.createAnalyser();
+      analyser.fftSize = nodeSamples.length;
+      input.node.connect(analyser);
+    }
+    lastRow = -1; pixels.data.fill(0);
+    tick();
+  }
+  for (const event of ["playing", "pause", "ended", "emptied", "error", "seeked"]) player.addEventListener(event, sync);
+  document.addEventListener("visibilitychange", sync);
+  window.addEventListener("pagehide", detach);
+  window.addEventListener("pageshow", sync);
+  const resize = new ResizeObserver(() => { sync(); if (input) redraw(); });
+  for (const { canvas } of views) resize.observe(canvas);
+  indicate("試聴待機");
+  return {
+    sync,
+    reset() {
+      detach();
+      preview = audition = shownRecording = analysis = null;
+      hasFrame = false;
+      lastVowel = "";
+      restingLabel = "試聴待機";
+      pixels.data.fill(0);
+      raster.clearRect(0, 0, history.width, history.height);
+      sweep.setCapture(null, 0, 0, 0);
+      indicate(restingLabel);
+      redraw();
+    },
+    setPreview(audio, url, vowel) {
+      preview = audio ? { samples: audio.samples, sampleRate: audio.sampleRate,
+        f0: audio.derived_f0_hz || currentDerivedF0(state.constraints), vowel, url } : null;
+      sync();
+      if (preview && !input && !liveVowelSession && !audition) {
+        showRecording(preview);
+        restingLabel = `生成済み /${vowel}/`;
+        indicate(restingLabel);
+      }
+    },
+    startSample(node, vowel) {
+      audition = { node, vowel, samples: node.buffer.getChannelData(0), sampleRate: node.buffer.sampleRate,
+        f0: currentDerivedF0(state.constraints) };
+      sync();
+    },
+    finishSample(node) { if (audition?.node === node) { audition = null; sync(); } },
+  };
+}
+
+function registerLiveVowelProcessor() {
+  class LiveVowelProcessor extends AudioWorkletProcessor {
+    constructor(options) {
+      super();
+      this.voice = createLiveVowelKernel(sampleRate, options.processorOptions);
+      this.level = 0;
+      this.levelStep = 1 / (0.012 * sampleRate);
+      this.stopping = false;
+      this.pending = null;
+      this.port.onmessage = ({ data }) => {
+        if (data === null) this.stopping = true;
+        else this.pending = data;
+      };
+    }
+
+    process(inputs, outputs) {
+      const samples = outputs[0][0];
+      if (this.pending && !this.stopping) {
+        this.voice.update(this.pending);
+        this.pending = null;
+      }
+      this.voice.render(samples);
+      if (this.stopping || this.level < 1) {
+        for (let i = 0; i < samples.length; i++) {
+          this.level = Math.max(0, Math.min(1, this.level + (this.stopping ? -this.levelStep : this.levelStep)));
+          samples[i] *= this.level;
+        }
+      }
+      if (this.stopping && this.level === 0) {
+        this.port.postMessage("ended");
+        return false;
+      }
+      return true;
+    }
+  }
+  registerProcessor("cvd-live-vowel", LiveVowelProcessor);
+}
+
+async function loadLiveVowelProcessor(context) {
+  if (!context.audioWorklet) throw new Error("この環境では連続再生を利用できません。");
+  if (location.protocol !== "file:") {
+    await context.audioWorklet.addModule(liveVowelModuleUrl);
+    return;
+  }
+  // A file opened directly cannot import a sibling file as a CORS module.
+  const source = [liveVowelKernelSource(), registerLiveVowelProcessor.toString(), "registerLiveVowelProcessor();"].join("\n");
+  await context.audioWorklet.addModule("data:text/javascript;charset=utf-8," + encodeURIComponent(source));
+}
+
+function closeLiveVowelSession(session) {
+  clearTimeout(session.closeTimer);
+  session.context.onstatechange = null;
+  if (session.node) {
+    session.node.port.close();
+    session.node.disconnect();
+    session.node = null;
+  }
+  if (session.context.state !== "closed") session.context.close().catch(() => {});
+}
+
+function stopLiveVowelPlayback(error = null) {
+  const session = liveVowelSession;
+  if (!session) return;
+  liveVowelSession = null;
+  vowelSignalMonitor?.sync();
+  cancelAnimationFrame(session.frame);
+  if (session.transferTimer) {
+    clearTimeout(session.transferTimer);
+    requestAnimationFrame(draw);
+  }
+  if (!error && session.node && session.context.state === "running") {
+    session.node.port.postMessage(null);
+    session.closeTimer = setTimeout(() => closeLiveVowelSession(session), 100);
+  } else {
+    closeLiveVowelSession(session);
+  }
+  session.onEnded(error);
+}
+
+async function startLiveVowelPlayback(params, onEnded) {
+  stopLiveVowelPlayback();
+  for (const source of sampleAuditions) source.stop();
+  const context = new AudioContext({ sampleRate: params.sampleRate, latencyHint: "interactive" });
+  const session = { context, params, onEnded, node: null, closeTimer: null };
+  liveVowelSession = session;
+  try {
+    await Promise.all([context.resume(), loadLiveVowelProcessor(context)]);
+    if (liveVowelSession !== session) return;
+    const node = new AudioWorkletNode(context, "cvd-live-vowel", {
+      numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1], processorOptions: session.params,
+    });
+    session.node = node;
+    node.port.onmessage = ({ data }) => {
+      if (data === "ended") closeLiveVowelSession(session);
+    };
+    node.onprocessorerror = () => {
+      if (liveVowelSession === session) stopLiveVowelPlayback(new Error("母音の連続合成が中断されました。"));
+      else closeLiveVowelSession(session);
+    };
+    context.onstatechange = () => {
+      if (context.state !== "running" && liveVowelSession === session) stopLiveVowelPlayback();
+    };
+    node.connect(context.destination);
+    vowelSignalMonitor?.sync();
+  } catch (error) {
+    if (liveVowelSession !== session) return;
+    stopLiveVowelPlayback(error);
+    throw error;
+  }
+}
+
+function updateLiveVowelPlayback(params) {
+  const session = liveVowelSession;
+  if (!session) return;
+  session.params = params;
+  session.node?.port.postMessage(params);
+  if (state.activeTab === "physicalModelTab" || state.activeTab === "vowelTab") {
+    // The impulse-response graph is far more expensive than a control update.
+    clearTimeout(session.transferTimer);
+    session.transferTimer = setTimeout(() => {
+      session.transferTimer = 0;
+      if (liveVowelSession === session) draw();
+    }, 180);
+  }
+}
+
 async function playAudioSamples(samples, sampleRate) {
+  stopLiveVowelPlayback();
   const context = new AudioContext({ sampleRate });
   const buffer = context.createBuffer(1, samples.length, sampleRate);
   buffer.copyToChannel(samples, 0);
   const source = context.createBufferSource();
+  sampleAuditions.add(source);
+  source.onended = () => {
+    sampleAuditions.delete(source);
+    vowelSignalMonitor?.finishSample(source);
+    source.disconnect();
+    context.close().catch(() => {});
+  };
   source.buffer = buffer;
   source.connect(context.destination);
   source.start();
+  if (state.activeTab === "vowelTab") vowelSignalMonitor?.startSample(source, selectedVowel());
 }
 
 async function playVowelCalibrationVariant(manualTuning) {
+  stopLiveVowelPlayback();
   if (!Object.keys(state.constraints).length) analyze();
   const vowel = selectedVowel();
   const render = () => synthesizeVowel(vowel, { manualTuning });
@@ -12909,9 +14533,14 @@ async function compareNasalPair() {
   if (els.compareNasalPairBtn) els.compareNasalPairBtn.disabled = true;
   try {
     if (!Object.keys(state.constraints).length) analyze();
-    const vowel = parseSyllableToken(selectedNasalToken()).vowel;
+    const vowel = selectedVowel();
     if (els.nasalPairStatus) els.nasalPairStatus.textContent = `/${"m" + vowel}/・/${"n" + vowel}/ を計算中…`;
     await new Promise((resolve) => setTimeout(resolve, 0));
+    if (vowel !== selectedVowel()) {
+      if (els.nasalPairStatus) els.nasalPairStatus.textContent = "";
+      renderNasalStageDiagnostics();
+      return;
+    }
     const conditions = nasalPairConditions(vowel);
     const started = performance.now();
     const audio = ["m", "n"].map((consonant) => synthesizeSyllable(consonant + vowel, { manualTuning: false }));
@@ -12939,8 +14568,13 @@ async function compareNasalPair() {
   }
 }
 
-async function exportNasalPair() {
+function selectedNasalPairComparison() {
   const comparison = state.nasalPairComparison;
+  return comparison?.report.conditions.following_vowel === selectedVowel() ? comparison : null;
+}
+
+async function exportNasalPair() {
+  const comparison = selectedNasalPairComparison();
   if (!comparison) return;
   const entries = comparison.audio.map((audio) => ({ name: `${audio.token}.wav`, data: encodeWav(audio.samples, audio.sampleRate) }));
   entries.push({ name: "comparison.json", data: JSON.stringify(comparison.report, null, 2) });
@@ -12951,7 +14585,7 @@ async function exportNasalPair() {
 function renderNasalStageDiagnostics() {
   if (!els.nasalStageDiagnostics) return;
   els.nasalStageDiagnostics.replaceChildren();
-  const comparison = state.nasalPairComparison;
+  const comparison = selectedNasalPairComparison();
   if (els.exportNasalPairBtn) els.exportNasalPairBtn.disabled = !comparison;
   if (!comparison && els.nasalPairStatus && !els.compareNasalPairBtn?.disabled) els.nasalPairStatus.textContent = "";
   const preview = state.nasalPreviewDiagnostics?.[selectedNasalToken()];
@@ -13052,8 +14686,8 @@ function recordAuditoryEvaluation() {
     phoneme_clarity: clamp(Math.round(num(els.phonemeClarityInput, 3)), 1, 5),
     target_match: clamp(Math.round(num(els.targetMatchInput, 3)), 1, 5),
     note: String(els.auditoryNoteInput?.value ?? "").trim(),
-    area_tuning: normalizedAreaTuningPoints(vowel),
-    width_tuning: normalizedWidthTuningPoints(vowel),
+    area_tuning: areaTuningCurve(vowel),
+    width_tuning: widthTuningCurve(vowel),
   });
   state.auditoryEvaluationLog = state.auditoryEvaluationLog.slice(-100);
   renderAuditoryEvaluation();
@@ -13075,7 +14709,7 @@ function normalizeAuditoryEvaluationLog(data) {
 }
 
 function nasalPlaceGestureModel(tuning, vocalTractLengthCm = 15.5) {
-  const vpJunctionPosition = 0.34;
+  const vpJunctionPosition = NASAL_VP_POSITION;
   if (tuning.nasal_class !== "n") {
     return {
       schema_version: "nasal_place_gesture_0.1",
@@ -13137,35 +14771,42 @@ function coronalReleaseGestureStrength(followingVowel) {
 }
 
 function nasalOralSideCavityModel(tuning, areaFunction = null, closureAreaFunction = null) {
-  const vpJunctionPosition = 0.34;
-  const vocalTractLengthCm = Number.isFinite(Number(areaFunction))
-    ? Number(areaFunction)
+  const vpJunctionPosition = NASAL_VP_POSITION;
+  const vocalTractLengthCm = Number.isFinite(areaFunction)
+    ? areaFunction
     : (areaFunction?.vocal_tract_length_cm ?? 15.5);
-  const sideLengthCm = clamp((tuning.closure_position - vpJunctionPosition) * vocalTractLengthCm, 2.2, 12.5);
-  const primaryAntiresonanceHz = clamp(34300 / (4 * sideLengthCm), 650, 3900);
+  const moraic = tuning.nasal_class === "N";
+  const closedEnd = moraic ? tuning.closure_position : (closureAreaFunction?.closure_interval ?? nasalClosureInterval(tuning)).start;
+  const distanceCm = Math.max(0, closedEnd - vpJunctionPosition) * vocalTractLengthCm;
+  const sideLengthCm = moraic ? clamp(distanceCm, 2.2, 12.5) : distanceCm;
+  const primaryAntiresonanceHz = sideLengthCm > 0 ? clamp(34300 / (4 * sideLengthCm), 650, 3900) : null;
   const branchAreas = closureAreaFunction?.areas_cm2 ?? areaFunction?.areas_cm2 ?? [];
-  const sectionLengthCm = vocalTractLengthCm / Math.max(1, branchAreas.length);
-  const vpIndex = Math.round(vpJunctionPosition * Math.max(0, branchAreas.length - 1));
-  const contactIndex = Math.round(tuning.closure_position * Math.max(0, branchAreas.length - 1));
-  const branchStart = Math.min(vpIndex, contactIndex);
-  const branchEnd = Math.max(vpIndex, contactIndex);
-  const closedBranchAreas = branchAreas.slice(branchStart, branchEnd + 1);
-  const branchVolumeCm3 = closedBranchAreas.reduce(
-    (sum, area) => sum + Math.max(0.006, area) * sectionLengthCm,
-    0
-  );
-  const hydraulicDiameters = closureAreaFunction?.hydraulic_diameters_cm?.slice(branchStart, branchEnd + 1) ?? [];
+  const count = branchAreas.length;
+  const sectionLengthCm = vocalTractLengthCm / Math.max(1, count);
+  let branchVolumeCm3 = 0;
+  let sectionCount = 0;
+  let minimumDiameter = Infinity;
+  const first = Math.round(Math.min(vpJunctionPosition, closedEnd) * Math.max(0, count - 1));
+  const last = Math.round(Math.max(vpJunctionPosition, closedEnd) * Math.max(0, count - 1));
+  for (let i = 0; i < count; i += 1) {
+    const overlapCm = moraic
+      ? (i >= first && i <= last ? sectionLengthCm : 0)
+      : Math.max(0, Math.min(closedEnd, (i + 1) / count) - Math.max(vpJunctionPosition, i / count)) * vocalTractLengthCm;
+    if (overlapCm === 0) continue;
+    branchVolumeCm3 += branchAreas[i] * overlapCm;
+    sectionCount += 1;
+    const diameter = closureAreaFunction?.hydraulic_diameters_cm?.[i];
+    if (Number.isFinite(diameter)) minimumDiameter = Math.min(minimumDiameter, diameter);
+  }
   return {
     schema_version: "closed_oral_side_branch_0.2",
     vp_junction_position: vpJunctionPosition,
     oral_side_cavity_length_cm: Number(sideLengthCm.toFixed(4)),
     oral_side_cavity_volume_cm3: Number(branchVolumeCm3.toFixed(4)),
-    section_count: closedBranchAreas.length,
-    minimum_hydraulic_diameter_cm: hydraulicDiameters.length
-      ? Number(Math.min(...hydraulicDiameters).toFixed(6))
-      : null,
-    primary_antiresonance_hz: Number(primaryAntiresonanceHz.toFixed(2)),
-    secondary_antiresonance_hz: Number(clamp(primaryAntiresonanceHz * 2.45, 1500, 7600).toFixed(2)),
+    section_count: sectionCount,
+    minimum_hydraulic_diameter_cm: Number.isFinite(minimumDiameter) ? Number(minimumDiameter.toFixed(6)) : null,
+    primary_antiresonance_hz: primaryAntiresonanceHz === null ? null : Number(primaryAntiresonanceHz.toFixed(2)),
+    secondary_antiresonance_hz: primaryAntiresonanceHz === null ? null : Number(clamp(primaryAntiresonanceHz * 2.45, 1500, 7600).toFixed(2)),
     propagation: "explicit closed oral branch in the pressure-coupled waveguide",
   };
 }
@@ -13195,7 +14836,7 @@ function nasalArticulationValidity(tuning) {
       ? { min: 0.82, max: 0.93, label: "歯茎閉鎖域" }
       : null;
   const contactStrength = isCvNasal
-    ? 1 - smoothstep01((tuning.closure_area_cm2 - 0.006) / 0.044)
+    ? nasalContactStrength(tuning.closure_area_cm2)
     : null;
   const coarticulationRatio = isCvNasal
     ? tuning.coarticulation_lead_ms / Math.max(1, tuning.hold_duration_ms)
@@ -13249,11 +14890,35 @@ function nasalArticulationValidity(tuning) {
 }
 
 function renderNasalCalibration() {
-  if (!els.nasalTokenSelect) return;
+  if (!els.consonantSelect) return;
   const token = selectedNasalToken();
   const parsed = parseSyllableToken(token);
   const nasalClass = nasalClassFromToken(token);
   const tuning = normalizedNasalTuning(nasalClass);
+  const interval = parsed.moraic_nasal ? null : nasalClosureInterval(tuning);
+  if (els.nasalClosureAreaInput) els.nasalClosureAreaInput.min = String(nasalTuningFields(nasalClass).closure_area_cm2.min);
+  for (const control of [els.nasalClosurePositionInput, els.nasalClosureWidthInput]) {
+    if (control?.parentElement) control.parentElement.hidden = Boolean(interval);
+  }
+  for (const [endpoint, input, output] of [
+    ["start", els.nasalClosureStartInput, els.nasalClosureStartValue],
+    ["end", els.nasalClosureEndInput, els.nasalClosureEndValue],
+  ]) {
+    if (input?.parentElement) input.parentElement.hidden = !interval;
+    if (!input || !interval) continue;
+    const bounds = nasalClosureEndpointBounds(tuning, endpoint);
+    input.min = String(bounds.min);
+    input.max = String(bounds.max);
+    input.value = String(interval[endpoint]);
+    if (output) output.textContent = `${interval[endpoint].toFixed(3)} x/L`;
+  }
+  if (els.nasalProfileCanvas) {
+    const help = interval
+      ? "Homeで始点、Endで終点を選択。左右キーで位置、上下キーで残存面積を調整"
+      : "左右キーで閉鎖位置、上下キーで残存面積を調整";
+    els.nasalProfileCanvas.title = help;
+    els.nasalProfileCanvas.setAttribute("aria-label", `鼻音の口腔閉鎖編集グラフ。${help}`);
+  }
   const vtl = state.vocalTractGeometry?.vocal_tract_length_cm ?? state.constraints.vocal_tract_length_cm?.center ?? 15.5;
   const sideCavity = nasalOralSideCavityModel(tuning, vtl);
   const fields = [
@@ -13308,11 +14973,13 @@ function renderNasalParameterSummary(tuning, sideCavity) {
       ?? state.constraints.vocal_tract_length_cm?.center
       ?? 15.5
   );
+  const interval = tuning.nasal_class === "N" ? null : nasalClosureInterval(tuning);
   const items = [
     ["基準鼻腔容積", `${format(state.constraints.nasal_cavity_volume_cm3?.center, 1)} cm³`, "詳細設定の安静時物理量"],
     ["VP gap", `${format(vpGap, 2)} cm`, "側面ランドマーク由来ガイド"],
     ["閉鎖側枝長", `${sideCavity.oral_side_cavity_length_cm.toFixed(2)} cm`, "VP分岐から口腔閉鎖まで"],
-    ["一次反共振", `${Math.round(sideCavity.primary_antiresonance_hz)} Hz`, `閉鎖位置 ${tuning.closure_position.toFixed(3)} x/L`],
+    ["一次反共振", sideCavity.primary_antiresonance_hz === null ? "—" : `${Math.round(sideCavity.primary_antiresonance_hz)} Hz`,
+      interval ? `閉鎖始点 ${interval.start.toFixed(3)} x/L` : `閉鎖位置 ${tuning.closure_position.toFixed(3)} x/L`],
     [
       tuning.nasal_class === "N" ? "鼻腔経路寄与" : "鼻腔放射寄与",
       tuning.nasal_class === "N"
@@ -13323,13 +14990,18 @@ function renderNasalParameterSummary(tuning, sideCavity) {
         : "鼻咽腔開放とは独立して鼻孔放射効率へ写像",
     ],
   ];
-  if (tuning.nasal_class !== "N") {
+  if (interval) {
+    items.push([
+      "閉鎖区間",
+      `${interval.start.toFixed(3)} – ${interval.end.toFixed(3)} x/L`,
+      `長さ ${(interval.end - interval.start).toFixed(3)} x/L`,
+    ]);
     items.push([
       "調音部位派生",
       placeGesture.kind === "coronal_alveolar" ? "舌端・歯茎" : "両唇端",
       placeGesture.kind === "coronal_alveolar"
         ? `冠舌ドームと ${placeGesture.release_constriction_area_cm2.toFixed(2)} cm² の開放狭窄を閉鎖位置から自動生成`
-        : "舌形状を中立に保ち、口唇終端だけを閉鎖",
+        : "口唇側の閉鎖区間を調整",
     ]);
     items.push(["音響トポロジ", "三分岐波導管", "共通咽頭から口腔・鼻腔へ圧力結合"]);
     items.push([
@@ -13487,14 +15159,15 @@ function synthesizeSyllable(token, options = {}) {
   if (parsed.moraic_nasal || ["m", "n"].includes(parsed.consonant)) {
     return synthesizeNasalSyllable(token, parsed, options);
   }
-  const vowelAudio = synthesizeVowel(parsed.vowel);
+  // Balance the assembled token once so its consonant-to-vowel level ratio is preserved.
+  const vowelAudio = synthesizeTubeVowel(parsed.vowel);
   const onset = synthesizeConsonantOnset(parsed, vowelAudio.sampleRate, currentDerivedF0(state.constraints));
   const samples = new Float32Array(onset.length + vowelAudio.samples.length);
   samples.set(onset, 0);
   samples.set(vowelAudio.samples, onset.length);
   applyFade(samples, 0, Math.min(samples.length, Math.floor(vowelAudio.sampleRate * 0.012)));
   applyFade(samples, Math.max(0, samples.length - Math.floor(vowelAudio.sampleRate * 0.04)), samples.length, true);
-  normalize(samples, 0.92);
+  matchAuditionLevel(samples, vowelAudio.sampleRate);
   return {
     ...vowelAudio,
     token,
@@ -13707,7 +15380,7 @@ function applyNasalPathResonances(samples, sampleRate, tuning, sideCavity, const
     { key: "nasal_murmur", frequency_hz: murmurHz, q: q * 0.62, gain_db: 5.5 * opening },
     { key: "oral_side_primary_antiresonance", frequency_hz: sideCavity.primary_antiresonance_hz, q, gain_db: -10.5 * opening },
     { key: "oral_side_secondary_antiresonance", frequency_hz: sideCavity.secondary_antiresonance_hz, q: q * 0.82, gain_db: -6.5 * opening },
-  ];
+  ].filter((branch) => Number.isFinite(branch.frequency_hz));
   for (const branch of branches) {
     applyBiquadInPlace(samples, makeBiquad("peaking", branch.frequency_hz, branch.q, branch.gain_db, sampleRate));
   }
@@ -13766,8 +15439,8 @@ function nasalStageDiagnostics(coupled, samples, sampleRate, f0Hz, windows) {
     sample_rate_hz: sampleRate,
     target_f0_hz: f0Hz,
     source_model: coupled.source_model,
-    component_basis: "weighted oral/nasal radiation before spectral completion, output conditioning and global peak normalization; energy fraction excludes coherent cross terms",
-    output_basis: "post-conditioned waveform before global peak normalization",
+    component_basis: "weighted oral/nasal radiation before spectral completion, output conditioning and audition level matching; energy fraction excludes coherent cross terms",
+    output_basis: "post-conditioned waveform before audition level matching",
     pressure_basis: "normalized returning acoustic wave, not a pressure measurement in Pa",
     interpretation: "engineering observations, not phoneme recognition or clinical thresholds; F0 search is target-constrained",
     stages,
@@ -14101,7 +15774,7 @@ function synthesizeCoupledNasalSyllable(context) {
     ["oral_release", "開放中", holdSamples, vowelTargetSample + 1],
     ["vowel_sustain", "母音到達後", vowelStart, vowelEnd],
   ]);
-  normalize(samples, 0.92);
+  matchAuditionLevel(samples, sampleRate);
   const releaseTrajectory = {
     schema_version: "nasal_release_trajectory_0.9",
     interpolation: "simultaneous smoothstep A(x,t) and velopharyngeal-port area trajectories",
@@ -14242,7 +15915,7 @@ function synthesizeNasalSyllable(token, parsed, options = {}) {
   const sampleRate = currentOutputSampleRate();
   const nasalClass = parsed.moraic_nasal ? "N" : parsed.consonant;
   const tuning = normalizedNasalTuning(nasalClass, options.manualTuning !== false);
-  const vowelAudio = synthesizeVowel(parsed.vowel);
+  const vowelAudio = synthesizeTubeVowel(parsed.vowel);
   const vowelFinishedAt = timingEnabled ? performance.now() : 0;
   const placeGesture = nasalPlaceGestureModel(
     tuning,
@@ -14342,7 +16015,7 @@ function synthesizeNasalSyllable(token, parsed, options = {}) {
             placeGesture,
             placeGestureStrength: coronalReleaseGestureStrength(parsed.vowel),
             closureAreaCm2: placeGesture.release_constriction_area_cm2,
-            closureWidth: clamp(coupledClosureTuning.closure_width * 0.82, 0.032, 0.065),
+            closureWidth: coupledClosureTuning.closure_width * 0.82,
           }
         ),
         parsed.vowel,
@@ -14483,7 +16156,7 @@ function synthesizeNasalSyllable(token, parsed, options = {}) {
       oral_render_duration_ms: Number((oralSampleCount * 1000 / sampleRate).toFixed(2)),
     };
   }
-  normalize(samples, 0.92);
+  matchAuditionLevel(samples, sampleRate);
   const nasalModel = {
     schema_version: "nasal_consonant_model_0.7",
     nasal_class: nasalClass,
@@ -14738,34 +16411,105 @@ async function saveProject() {
   download(`${localDateStamp()}-${safeFilePart(title)}.zip`, blob);
 }
 
+const initialLandmarks = els ? structuredClone(state.landmarks) : null;
+const referenceFields = els ? [
+  els.ageInput, els.sexInput, els.heightInput, els.weightInput, els.bodyFatInput, els.primaryLanguageInput,
+  els.phoneticTargetProfileInput, els.populationInput, els.referenceImageStyleInput, els.dataSourceInput,
+  els.profileDirectionInput, els.globalImageWeight, els.ttsOutputLanguageInput, els.syllableSetInput, els.datasetPrefixInput,
+].filter(Boolean) : [];
+const initialReferenceValues = referenceFields.map(field => field.value);
+
+// Keep the edited design by reference while the synchronous import is applied.
+// A malformed saved model can fail after its images, controls or plots were updated.
+function prepareProfileRollback() {
+  const modelKeys = [
+    "images", "imageNames", "imageFiles", "landmarks", "extractionReports", "profileLoaded", "analysisRevision",
+    "features", "calibration", "priorResolution", "vocalTractGeometry", "constraints", "constraintOverrides",
+    "performanceRangeOverrides", "voiceControlOverrides", "appliedImageWeight", "outputSampleRate",
+    "vowelAreaTuning", "vowelWidthTuning", "auditoryEvaluationLog", "nasalTuning", "nasalPreviewDiagnostics",
+    "nasalPairComparison", "nasalEvaluationLog", "ttsCaptionManual", "activeCompiledIdentity", "activeCompiledIdentityId",
+  ];
+  const previous = Object.fromEntries(modelKeys.map(key => [key, state[key]]));
+  const fields = [...referenceFields, els.projectTitleInput, els.ttsModelSelect, els.ttsCaptionInput,
+    els.ttsSeedInput, els.ttsCaptionGuidanceInput, els.ttsF0CorrectionEnabled, els.ttsF0CorrectionStrength,
+    ...els.outputSampleRateSelects].filter(Boolean);
+  const controls = fields.map(field => ({ field, value: field.value, checked: field.checked }));
+  const restoreSource = window.CVD_WORKSPACE?.resetSource();
+  return () => {
+    Object.assign(state, previous);
+    for (const { field, value, checked } of controls) {
+      field.value = value;
+      if (checked !== undefined) field.checked = checked;
+    }
+    restoreSource?.();
+    renderCompositionGuide();
+    renderCalibrationSummary();
+    renderImageWeightRecalculationState();
+    renderLoadedProfile();
+  };
+}
+
 async function loadProjectFile(file) {
   if (!file) return;
+  const request = ++projectLoadRevision;
+  for (const target of Object.keys(imageLoadRevisions)) imageLoadRevisions[target]++;
+  els.loadProjectInput.value = "";
   try {
-    if (file.name.toLowerCase().endsWith(".json") || file.type === "application/json") {
-      applyProfile(JSON.parse(await file.text()));
-      setExtractionStatus("JSONプロファイルを読み込みました。画像はJSONに含まれません。");
-      return;
+    const jsonOnly = file.name.toLowerCase().endsWith(".json") || file.type === "application/json";
+    const entries = jsonOnly ? null : await projectPackage.readZip(file);
+    const manifestBytes = entries?.get("manifest.json");
+    const manifest = manifestBytes ? JSON.parse(projectPackage.text(manifestBytes)) : {};
+    const profileBytes = entries?.get(manifest.profile || "profile.json");
+    if (entries && !profileBytes) throw new Error("profile.json が見つかりません。");
+    const profile = JSON.parse(jsonOnly ? await file.text() : projectPackage.text(profileBytes));
+    if (!profile || ![profile.project, profile.inputs, profile.landmarks, profile.voice_constraints].some(
+      item => item && typeof item === "object" && !Array.isArray(item)
+    )) throw new Error("話者プロフィールのデータが見つかりません。");
+    const features = profile.integrated_features;
+    if (features != null && (typeof features !== "object" || Array.isArray(features) ||
+      Object.values(features).some(item => !item || typeof item !== "object" || Array.isArray(item)))) {
+      throw new Error("プロフィールの統合特徴の形式を確認してください。");
     }
-    const entries = await projectPackage.readZip(file);
-    const manifestBytes = entries.get("manifest.json");
-    const profileBytes = entries.get("profile.json");
-    if (!profileBytes) throw new Error("profile.json が見つかりません。");
-    const manifest = manifestBytes ? JSON.parse(projectPackage.text(manifestBytes)) : { images: {} };
-    const profile = JSON.parse(projectPackage.text(profileBytes));
-    if (manifest.title) els.projectTitleInput.value = manifest.title;
-    for (const [target, imageInfo] of Object.entries(manifest.images ?? {})) {
-      const bytes = entries.get(imageInfo.path);
-      if (!bytes || !(target in state.images)) continue;
-      const blob = new Blob([bytes], { type: imageInfo.mime_type || projectPackage.mimeFromName(imageInfo.path) });
-      const imageFile = new File([blob], imageInfo.original_name || imageInfo.path.split("/").pop(), { type: blob.type });
-      await loadImage(imageFile, target, false);
+    const sections = profile.vocal_tract_geometry?.sections;
+    if (sections != null && (!Array.isArray(sections) ||
+      sections.some(section => !section || typeof section !== "object" || Array.isArray(section)))) {
+      throw new Error("プロフィールの声道断面の形式を確認してください。");
     }
-    applyProfile(profile);
-    setExtractionStatus(`プロジェクト「${manifest.title || file.name}」を読み込みました。`);
+
+    // Decode all references before replacing any part of the displayed speaker.
+    const images = { body: null, face: null, profile: null };
+    const imageNames = { ...images }, imageFiles = { ...images };
+    for (const target of Object.keys(images)) {
+      const info = manifest.images?.[target];
+      const bytes = info && entries?.get(info.path);
+      if (!bytes) continue;
+      const name = info.original_name || info.path.split("/").pop();
+      const imageFile = new File([bytes], name, { type: info.mime_type || projectPackage.mimeFromName(info.path) });
+      images[target] = await decodeReferenceImage(imageFile);
+      imageNames[target] = name;
+      imageFiles[target] = imageFile;
+    }
+    if (request !== projectLoadRevision) return;
+    const rollback = prepareProfileRollback();
+    try {
+      state.images = images;
+      state.imageNames = imageNames;
+      state.imageFiles = imageFiles;
+      els.projectTitleInput.value = profile.project?.title || manifest.title || els.projectTitleInput.defaultValue;
+      applyProfile(profile);
+    } catch (error) {
+      rollback();
+      throw error;
+    }
+    for (const target of Object.keys(images)) els[target + "ImageInput"].value = "";
+    window.CVD_WORKSPACE?.profileOpened?.();
+    setExtractionStatus(`プロフィール「${els.projectTitleInput.value}」を読み込みました。`);
   } catch (error) {
-    setExtractionStatus(`読み込み失敗: ${error.message}`);
-  } finally {
-    els.loadProjectInput.value = "";
+    if (request === projectLoadRevision) {
+      const message = `読み込み失敗: ${error.message}`;
+      setExtractionStatus(message);
+      window.CVD_WORKSPACE?.profileLoadFailed?.(message);
+    }
   }
 }
 
@@ -14782,7 +16526,11 @@ function normalizeLoadedVocalTractGeometry(savedGeometry) {
 }
 
 function applyProfile(data) {
+  stopLiveVowelPlayback();
+  for (const source of sampleAuditions) source.stop();
+  vowelSignalMonitor?.reset();
   window.CVD_WORKSPACE?.resetSource();
+  referenceFields.forEach((field, index) => { field.value = initialReferenceValues[index]; });
   if (data.project?.title) els.projectTitleInput.value = data.project.title;
   const savedVoiceOverrides = {};
   for (const [key, item] of Object.entries(data.voice_control_profile?.evidence ?? {})) {
@@ -14854,14 +16602,9 @@ function applyProfile(data) {
       els.globalImageWeight.value = Number.isFinite(savedImageWeight) ? clamp(savedImageWeight, 0, 1) : 0.7;
     }
   }
-  if (data.landmarks) {
-    state.landmarks = {
-      body: { ...state.landmarks.body, ...(data.landmarks.body ?? {}) },
-      face: { ...state.landmarks.face, ...(data.landmarks.face ?? {}) },
-      profile: { ...state.landmarks.profile, ...(data.landmarks.profile ?? {}) },
-    };
-  }
-  if (data.landmark_extraction) state.extractionReports = data.landmark_extraction;
+  state.landmarks = structuredClone(initialLandmarks);
+  for (const target of Object.keys(state.landmarks)) Object.assign(state.landmarks[target], data.landmarks?.[target]);
+  state.extractionReports = data.landmark_extraction ?? {};
   state.constraintOverrides = savedOverrides;
   state.performanceRangeOverrides = savedPerformanceRangeOverrides;
   state.vowelAreaTuning = normalizeLoadedAreaTuning(data.vowel_area_tuning);
@@ -14879,6 +16622,11 @@ function applyProfile(data) {
   state.constraintOverrides = withoutReadOnlyDerivedOverrides(withoutRetiredConstraints(state.constraintOverrides));
   refreshDerivedConstraintCenters();
   state.vocalTractGeometry = normalizeLoadedVocalTractGeometry(data.vocal_tract_geometry);
+  state.profileLoaded = true;
+  renderLoadedProfile();
+}
+
+function renderLoadedProfile() {
   renderDetailControls();
   renderFeatureTable();
   renderConstraints();
@@ -15099,6 +16847,12 @@ function installPublicWorkflowHandlers() {
 }
 
 function init() {
+  if (typeof registerProcessor === "function") {
+    registerLiveVowelProcessor();
+    return;
+  }
+  installPlotSurfaces();
+  vowelSignalMonitor = installVowelSignalMonitor();
   const advancedSettingsMount = document.getElementById("physicalAdvancedSettingsMount");
   const legacyDetailTab = document.getElementById("detailTab");
   if (advancedSettingsMount && legacyDetailTab) {
@@ -15195,13 +16949,16 @@ function init() {
   els.playSampleButton.addEventListener("click", playActivePhonemePreview);
   els.physicalPlayFullBandBtn?.addEventListener("click", () => playPhysicalBandwidthVariant());
   els.physicalPlayLowBandBtn?.addEventListener("click", () => playPhysicalBandwidthVariant(4500));
+  syncTargetVowelButtons();
   els.vowelSelect.addEventListener("input", () => {
+    syncTargetVowelButtons();
     state.lastWav = null;
     state.physicalTransferCache = null;
     state.physicalBandwidthAudition = null;
     state.selectedTractTuningHandle = null;
     updateTractEditStatus();
     renderAuditoryEvaluation();
+    renderNasalCalibration();
     draw();
   });
   els.resetAreaTuningBtn?.addEventListener("click", () => resetAreaTuning(selectedVowel()));
@@ -15227,10 +16984,22 @@ function init() {
   els.phonemeClarityInput?.addEventListener("input", updateAuditoryRatingOutputs);
   els.targetMatchInput?.addEventListener("input", updateAuditoryRatingOutputs);
   els.recordAuditoryEvaluationBtn?.addEventListener("click", recordAuditoryEvaluation);
-  els.nasalTokenSelect?.addEventListener("input", () => {
+  els.consonantSelect.addEventListener("input", () => {
+    state.lastWav = null;
     renderNasalCalibration();
     draw();
   });
+  for (const [endpoint, input] of [["start", els.nasalClosureStartInput], ["end", els.nasalClosureEndInput]]) {
+    input?.addEventListener("input", () => {
+      const nasalClass = nasalClassFromToken(selectedNasalToken());
+      if (nasalClass === "N") return;
+      state.nasalProfileEndpoint = endpoint;
+      setNasalClosureEndpoint(nasalClass, endpoint, Number(input.value));
+      renderNasalCalibration();
+      renderConstraints();
+      draw();
+    });
+  }
   for (const [input, field] of [
     [els.nasalClosurePositionInput, "closure_position"],
     [els.nasalClosureAreaInput, "closure_area_cm2"],

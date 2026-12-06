@@ -4,7 +4,7 @@
   "purpose": "CharacterVoiceDesignerの文脈依存変動と短文生成の再現評価",
   "notes": [
     "各文は同じモデル設定、seed、step、captionで比較する。",
-    "話者性の評価には単一文だけを使用せず、複数カテゴリを分けて報告する。",
+    "複数の文章を使い、評価結果をカテゴリごとに報告する。",
     "K2-K7は既存実験で文依存変動が観測されたため回帰試験として収録する。"
   ],
   "items": [
@@ -36,37 +36,37 @@
       "id": "K2",
       "category": "known_context_drift",
       "text": "智に働けば角が立つ。",
-      "source": "Natsume Soseki, Kusamakura, public-domain text"
+      "source": "草枕"
     },
     {
       "id": "K3",
       "category": "known_context_drift",
       "text": "情に棹させば流される。",
-      "source": "Natsume Soseki, Kusamakura, public-domain text"
+      "source": "草枕"
     },
     {
       "id": "K4",
       "category": "known_context_drift",
       "text": "意地を通せば窮屈だ。",
-      "source": "Natsume Soseki, Kusamakura, public-domain text"
+      "source": "草枕"
     },
     {
       "id": "K5",
       "category": "known_context_drift",
       "text": "とかくに人の世は住みにくい。",
-      "source": "Natsume Soseki, Kusamakura, public-domain text"
+      "source": "草枕"
     },
     {
       "id": "K6",
       "category": "known_context_drift",
       "text": "住みにくさが高じると、安い所へ引き越したくなる。",
-      "source": "Natsume Soseki, Kusamakura, public-domain text"
+      "source": "草枕"
     },
     {
       "id": "K7",
       "category": "known_context_drift",
       "text": "どこへ越しても住みにくいと悟った時、詩が生まれて、絵が出来る。",
-      "source": "Natsume Soseki, Kusamakura, public-domain text"
+      "source": "草枕"
     }
   ]
 }

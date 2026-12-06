@@ -58,7 +58,7 @@ els.populationInput.value = "General";
 els.referenceImageStyleInput.value = "illustration";
 els.profileDirectionInput.value = "right";
 els.vowelSelect.value = "a";
-els.nasalTokenSelect.value = "ma";
+els.consonantSelect.value = "m";
 state.features = {
   neck_root_width_cm: { integrated: 13.3 },
   jaw_width_cm: { integrated: 11.1 },
@@ -90,6 +90,52 @@ state.vocalTractGeometry = buildVocalTractGeometry();
 `);
 
 function run(code) { return execute(code); }
+
+// Evaluate the contact at a fixed midpoint so that width and place are tested independently.
+run(`(() => {
+  const base = { areas_cm2: Array(101).fill(3), vocal_tract_length_cm: 15.5 };
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.0002, actual + " != " + expected);
+  for (const nasalClass of ["m", "n"]) {
+    const otherClass = nasalClass === "m" ? "n" : "m";
+    const other = normalizedNasalTuning(otherClass);
+    state.nasalTuning = { [nasalClass]: { closure_position: 0.86, closure_width: 0.04 } };
+    const initial = nasalClosureInterval(normalizedNasalTuning(nasalClass));
+    const narrow = buildNasalOralClosureAreaFunction(base, normalizedNasalTuning(nasalClass), { anchorClosureSection: true });
+    setNasalClosureEndpoint(nasalClass, "start", initial.start - 0.04);
+    const left = nasalClosureInterval(normalizedNasalTuning(nasalClass));
+    near(left.start, initial.start - 0.04);
+    near(left.end, initial.end);
+    setNasalClosureEndpoint(nasalClass, "end", initial.end + 0.04);
+    const tuning = normalizedNasalTuning(nasalClass);
+    const wide = nasalClosureInterval(tuning);
+    near(wide.start, left.start);
+    near(wide.end, initial.end + 0.04);
+    near(wide.start + wide.end, initial.start + initial.end);
+    const closure = buildNasalOralClosureAreaFunction(base, tuning, { anchorClosureSection: true });
+    assert.ok(closure.finite_contact_band.section_count > narrow.finite_contact_band.section_count);
+    for (let index = Math.ceil(wide.start * 100); index <= Math.floor(wide.end * 100); index++) {
+      near(closure.areas_cm2[index], tuning.closure_area_cm2);
+      near(closure.cross_sections_2_5d[index].total_area_cm2, tuning.closure_area_cm2);
+    }
+    state.nasalTuning = normalizeLoadedNasalTuning(exportNasalTuning());
+    assert.deepEqual(nasalClosureInterval(normalizedNasalTuning(nasalClass)), wide);
+    assert.deepEqual(normalizedNasalTuning(otherClass), other);
+    setNasalClosureEndpoint(nasalClass, "start", 1);
+    const bounded = nasalClosureInterval(normalizedNasalTuning(nasalClass));
+    near(bounded.start, bounded.end);
+    near(bounded.end, wide.end);
+    setNasalClosureEndpoint(nasalClass, "end", 1);
+    setNasalClosureEndpoint(nasalClass, "start", 0);
+    setNasalTuningValue(nasalClass, "closure_area_cm2", 0);
+    const longest = normalizedNasalTuning(nasalClass);
+    near(longest.closure_width, 0.66);
+    assert.deepEqual(nasalClosureInterval(longest), { start: 0.34, end: 1 });
+    state.nasalTuning = normalizeLoadedNasalTuning(exportNasalTuning());
+    assert.deepEqual(normalizedNasalTuning(nasalClass), longest);
+    assert.equal(longest.closure_area_cm2, 0);
+    state.nasalTuning = {};
+  }
+})()`);
 
 // Feedback must reach the oscillator exactly once; prescribed-source modulation
 // is a separate legacy path, not a second feedback stage on the new source.
@@ -171,6 +217,72 @@ for (const sampleRate of [44100, 48000]) {
 }
 const repeated = run(lastRenderScript);
 assert.deepEqual(repeated.samples, context.latestResult.samples, "Fixed source and geometry must be reproducible");
+
+run(`(() => {
+  const base = { areas_cm2: Array(19).fill(2), vocal_tract_length_cm: 15.5 };
+  for (const nasalClass of ["m", "n"]) {
+    const tuning = { ...normalizedNasalTuning(nasalClass), closure_position: NASAL_VP_POSITION, closure_width: 0, closure_area_cm2: 0.008 };
+    const closure = buildNasalOralClosureAreaFunction(base, tuning);
+    const cavity = nasalOralSideCavityModel(tuning, base, closure);
+    assert.equal(closure.finite_contact_band.section_count, 1);
+    assert.equal(closure.finite_contact_band.length_cm, 0);
+    assert.equal(cavity.oral_side_cavity_length_cm, 0);
+    assert.equal(closure.oral_side_volume_cm3, 0);
+    assert.equal(cavity.oral_side_cavity_volume_cm3, 0);
+    assert.equal(cavity.section_count, 0);
+    assert.equal(cavity.primary_antiresonance_hz, null);
+    assert.equal(cavity.secondary_antiresonance_hz, null);
+    const filtered = applyNasalPathResonances(new Float32Array(64), 44100, tuning, cavity, state.constraints);
+    assert.deepEqual(filtered.branches.map((branch) => branch.key), ["nasal_murmur"]);
+    const short = nasalOralSideCavityModel({ ...tuning, closure_position: NASAL_VP_POSITION + 0.001 }, base);
+    assert.equal(short.oral_side_cavity_length_cm, 0.0155);
+    assert.equal(short.oral_side_cavity_volume_cm3, 0.031);
+    assert.equal(short.primary_antiresonance_hz, 3900);
+  }
+  const moraic = nasalOralSideCavityModel({ ...normalizedNasalTuning("N"), closure_position: NASAL_VP_POSITION }, base);
+  assert.equal(moraic.oral_side_cavity_length_cm, 2.2);
+  assert.equal(moraic.section_count, 1);
+})()`);
+
+// A zero-width gesture can seal one section. A seal from the VP junction to the lips must still pass nasal sound.
+for (const rate of [44100, 48000]) {
+  for (const factor of [1, 2]) {
+    for (const [nasalClass, start, end] of [["n", 0.86, 0.86], ["m", 1, 1], ["n", 0.34, 1], ["m", 0.34, 1]]) {
+      const measured = run(`(() => {
+        const count = Math.round(15.5 * ${rate} / 35000);
+        const open = { areas_cm2: Array(count).fill(2), vocal_tract_length_cm: 15.5 };
+        const tuning = { ...normalizedNasalTuning("${nasalClass}"), closure_position: (${start} + ${end}) / 2,
+          closure_width: ${end} - ${start}, closure_area_cm2: 0 };
+        const closed = buildNasalOralClosureAreaFunction(open, tuning);
+        const fields = (shape) => ({ areas_cm2: shape.areas_cm2, ...channelAreasFromAreaFunction(shape) });
+        const hold = fields(closed);
+        const index = closed.anchored_closure_index;
+        const options = oralReleaseTubeSynthesisOptions(Math.round(${rate} * 0.095), ${rate}, state.constraints, count, "a", 15.5);
+        options.areaTrajectory = { keyframes: [
+          { sample: 0, ...hold },
+          { sample: Math.round(${rate} * 0.04), ...hold },
+          { sample: Math.round(${rate} * 0.065), ...fields(open) },
+        ] };
+        options.internalOversamplingFactor = ${factor};
+        options.oralChannelModel = hold;
+        options.oralContactPosition = tuning.closure_position;
+        options.finiteContactBand = closed.finite_contact_band;
+        const solve = "${nasalClass}" === "m" ? synthesizeBranchedNasalOralTube : synthesizeCoronalMultiChannelNasalOralTube;
+        const audio = solve(closed.areas_cm2, Array(15).fill(1.4), options);
+        const rms = (signal, from, to) => signalRms(signal, ${rate} * from, ${rate} * to);
+        return {
+          areas: [hold.areas_cm2[index], hold.midline_areas_cm2[index], hold.left_lateral_areas_cm2[index], hold.right_lateral_areas_cm2[index]],
+          oralHold: rms(audio.oral_radiation, 0.015, 0.035), nasalHold: rms(audio.nasal_radiation, 0.015, 0.035),
+          release: rms(audio.oral_radiation, 0.075, 0.09), finite: audio.samples.every(Number.isFinite),
+        };
+      })()`);
+      const condition = JSON.stringify({ rate, factor, nasalClass, start, end });
+      assert.deepEqual(measured.areas, [0, 0, 0, 0], condition);
+      assert.equal(measured.oralHold, 0, condition);
+      assert.ok(measured.finite && measured.nasalHold > 1e-8 && measured.release > 1e-8, condition);
+    }
+  }
+}
 
 const diagnostic = run(`nasalStageDiagnostics(latestResult, latestResult.samples, testSampleRate, 180, [
   ["closed_hold", "hold", 1200, 2400],
@@ -256,6 +368,14 @@ async function main() {
   await run("exportNasalPair()");
   assert.match(context.fixtureDownload.filename, /nasal-mn-a\.zip$/);
   assert.ok(context.fixtureDownload.blob.size > 0);
+  run('els.consonantSelect.value = "n"; els.vowelSelect.value = "o"; renderNasalStageDiagnostics()');
+  assert.equal(run("selectedNasalToken()"), "no");
+  assert.equal(element("exportNasalPairBtn").disabled, true);
+  assert.equal(element("nasalStageDiagnostics").childNodes.length, 0);
+  run('els.vowelSelect.value = "a"; renderNasalStageDiagnostics()');
+  assert.equal(run("selectedNasalToken()"), "na");
+  assert.equal(element("exportNasalPairBtn").disabled, false);
+  run('els.consonantSelect.value = "m"');
   run("state.constraints.glottal_breathiness.center += 0.01; renderNasalStageDiagnostics()");
   assert.ok(element("nasalPairStatus").textContent.includes("再比較"));
   run("synthesizeSyllable = () => { throw new Error('test render failure'); }");

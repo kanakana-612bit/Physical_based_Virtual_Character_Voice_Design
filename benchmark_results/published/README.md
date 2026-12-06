@@ -1,24 +1,14 @@
-# Published Benchmark Evidence
+# Seed screening and final F0
 
-This directory contains selected benchmark artifacts retained for reproducible
-analysis. Routine local runs remain ignored by Git.
+Four pilot runs compare 4, 10, 20 and 35 screening steps with a 40-step generation. Each run uses the same ten seeds, reference profile, phrase and generation settings. The target fundamental frequency (F0) is 247.07 Hz. WORLD measures the median voiced F0 over up to the first three seconds of each generated signal.
 
-## 20260721 Step Comparison
+| Screening steps | Paired seeds | Pearson r | Spearman ρ | Mean absolute difference (semitones) | Selection regret (semitones) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 10 | 0.543666 | 0.357576 | 1.159469 | 0.000000 |
+| 10 | 10 | 0.559388 | 0.369697 | 1.015292 | 0.947855 |
+| 20 | 10 | 0.616062 | 0.357576 | 1.024410 | 1.366500 |
+| 35 | 10 | 0.858573 | 0.624242 | 0.400001 | 0.000000 |
 
-`20260721-step-comparison/` contains four pilot runs comparing low-step
-screening at 4, 10, 20, and 35 steps against generation at 40 steps. Each run
-contains:
+Selection regret measures the extra final-stage target error incurred by choosing a seed from its screening result. At four and 35 steps, screening selected the seed that also came closest to the target at 40 steps. The 35-step screen had the strongest rank correlation for this set (ρ = 0.624242).
 
-- the complete text, caption, model settings, and source-profile SHA-256;
-- paired unmodified WAV files for ten deterministic seeds;
-- per-trial WORLD F0 and timing measurements in CSV and JSON;
-- aggregate correlation, error, seed-selection, and regret metrics.
-
-The source voice profile and all audio were synthetically generated. No
-participant recording or patient-level data is included. The stored
-`bridge_url` is the loopback address used by the local test bench and does not
-identify an external service.
-
-The pilot is evidence for this exact profile, phrase, seed set, and runtime
-configuration only. See `BENCHMARK_PROTOCOL.md` at the repository root for the
-summary and interpretation.
+Each run includes a generation configuration, per-seed F0 and timing measurements in JSON and CSV, and a JSON summary of the statistics above. The configuration records the model, guidance, duration scale and SHA-256 digests of the input profile, spoken text and voice caption. Matching digests across runs identify the shared inputs.

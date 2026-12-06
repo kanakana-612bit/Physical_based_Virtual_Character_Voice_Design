@@ -22,7 +22,8 @@
     setupTab: ["design", "01", "画像と特徴点"],
     physicalModelTab: ["design", "02", "物理モデル"],
     vowelTab: ["design", "03", "母音確認"],
-    consonantTab: ["design", "03", "鼻音確認"],
+    consonantTab: ["design", "03", "子音の調整"],
+    nonverbalTab: ["design", "03", "非言語的発声（仮）"],
     seedSearchTab: ["speaker", "04", "Seed探索"],
     speakerTrainingTab: ["speaker", "05", "話者学習"],
     finalPreviewTab: ["speaker", "06", "最終確認"],
@@ -30,10 +31,11 @@
     referenceTab: ["reference", "", "資料・方針"],
   };
   const ui = {
-    source: null, pending: false, view: "body", section: "vocalTractProfileSliders",
+    source: null, pending: false, section: "vocalTractProfileSliders",
     internalKey: "profile_hyoid", internalDrag: null, internalCursor: null,
     previewKey: null, audioKey: null, previewBlob: null, audioUrl: null,
-    generating: false, generationTimer: null, renderQueued: false, appliedDepth: 0,
+    generating: false, generationTimer: null, previewRequest: 0, liveSession: null,
+    renderQueued: false, appliedDepth: 0,
   };
 
   const layout = node("div", "studio-layout");
@@ -57,8 +59,84 @@
     <div class="inspector-scroll"></div>`);
   const main = $("main.workspace");
   const oldNav = $(".workflow-nav");
+  const workflowTitles = new Map();
+  for (const button of $$(".workflow-step", oldNav)) {
+    const number = stages[button.dataset.tabTarget][1];
+    const parts = Array.from(button.childNodes, part => part.textContent.trim());
+    workflowTitles.set(number, parts.filter(Boolean).join(" "));
+  }
   main.before(layout);
   layout.append(tree, center, inspector);
+  const speakerPanel = $(".speaker-profile");
+  tree.prepend(speakerPanel);
+  const speakerButton = $("#speakerProfileButton");
+  const speakerDialog = $("#speakerProfileDialog");
+  const speakerError = $("#speakerProfileError");
+  const portraitImages = $$(".speaker-portrait");
+  const avatarFallbacks = $$(".speaker-avatar-fallback");
+  let portraitFile = null, portraitUrl = "";
+
+  function syncSpeakerProfile() {
+    const face = state.imageFiles.face;
+    const hasProfile = state.profileLoaded || Object.values(state.imageFiles).some(Boolean);
+    if (face === portraitFile && hasProfile === speakerButton.classList.contains("has-profile")) return hasProfile;
+    if (face !== portraitFile) {
+      if (portraitUrl) URL.revokeObjectURL(portraitUrl);
+      portraitFile = face;
+      portraitUrl = face ? URL.createObjectURL(face) : "";
+      for (const image of portraitImages) {
+        if (portraitUrl) image.src = portraitUrl;
+        else image.removeAttribute("src");
+        image.hidden = !face;
+      }
+    }
+    for (const fallback of avatarFallbacks) fallback.hidden = !hasProfile || Boolean(face);
+    $(".speaker-load-label", speakerButton).hidden = hasProfile;
+    speakerButton.classList.toggle("has-profile", hasProfile);
+    speakerButton.setAttribute("aria-label", hasProfile ? "話者プロフィールを開く" : "プロフィールを読み込む");
+    if (hasProfile) speakerButton.setAttribute("aria-haspopup", "dialog");
+    else speakerButton.removeAttribute("aria-haspopup");
+    return hasProfile;
+  }
+  function profileLoadFailed(message) {
+    const parent = speakerDialog.open ? $(".speaker-dialog-actions", speakerDialog) : speakerPanel;
+    parent.append(speakerError);
+    speakerError.textContent = message;
+    speakerError.hidden = false;
+  }
+  function profileOpened() {
+    clearTimeout(ui.generationTimer);
+    ui.previewRequest++;
+    ui.generating = false;
+    ui.previewKey = ui.audioKey = ui.previewBlob = null;
+    const player = $("#physicalPreviewAudio");
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+    if (ui.audioUrl) URL.revokeObjectURL(ui.audioUrl);
+    ui.audioUrl = null;
+    syncPreviewControls();
+    speakerError.hidden = true;
+    syncSpeakerProfile();
+    if (speakerDialog.open) speakerDialog.close();
+    render();
+  }
+  speakerButton.addEventListener("click", () => {
+    speakerError.hidden = true;
+    if (syncSpeakerProfile()) {
+      $("#speakerDialogName").textContent = els.projectTitleInput.value.trim() || els.projectTitleInput.defaultValue;
+      speakerDialog.showModal();
+    } else {
+      els.loadProjectInput.click();
+    }
+  });
+  els.loadProjectBtn.addEventListener("click", () => { speakerError.hidden = true; });
+  $("#continueProfileBtn").addEventListener("click", () => speakerDialog.close());
+  $("#newProfileBtn").addEventListener("click", () => {
+    if (window.confirm("現在の編集を終了して、新規プロフィールを作成しますか？ 未保存の変更は失われます。")) {
+      window.location.reload();
+    }
+  });
   center.append($("#floatingPreviewDock"), main);
   main.classList.add("stage-scroll");
   $("#stageTree").append(oldNav);
@@ -90,14 +168,40 @@
     $(`#${id}`).checked = false;
     $(`#${id}`).closest("label").hidden = true;
   }
-  const sourceTabs = node("div", "source-view-tabs", `<button data-source-view="body" type="button">全身正面</button><button data-source-view="face" type="button">頭頚部正面</button><button data-source-view="profile" type="button">頭頚部側面</button>`);
-  $("#setupTab .preview-layout").before(sourceTabs);
   const sourceCards = {
     body: $("#bodyImageCanvas").closest(".preview-card"),
     face: $("#faceImageCanvas").closest(".preview-card"),
     profile: $("#profileImageCanvas").closest(".preview-card"),
   };
-  $("#landmarkHintPanel").classList.add("inline-landmark-hint");
+  const sourceZoom = $("#sourceZoom");
+  for (const [view, card] of Object.entries(sourceCards)) {
+    const title = $("h3", card).textContent;
+    const actions = node("div", "source-card-actions");
+    const pick = node("button", "source-pick", "画像を選択");
+    const zoom = node("button", "source-zoom", "拡大");
+    pick.type = zoom.type = "button";
+    pick.setAttribute("aria-label", `${title}の画像を選択`);
+    zoom.setAttribute("aria-label", `${title}を拡大`);
+    zoom.setAttribute("aria-haspopup", "dialog");
+    pick.addEventListener("click", () => $(`#${view}ImageInput`).click());
+    zoom.addEventListener("click", () => {
+      const surface = $(".canvas-stack", card);
+      const placeholder = document.createElement("div");
+      const { width, height } = surface.getBoundingClientRect();
+      placeholder.style.aspectRatio = `${width} / ${height}`;
+      placeholder.setAttribute("aria-hidden", "true");
+      surface.replaceWith(placeholder);
+      $("#sourceZoomTitle").textContent = `${title} — 拡大表示`;
+      sourceZoom.append(surface);
+      sourceZoom.addEventListener("close", () => {
+        placeholder.replaceWith(surface);
+        zoom.focus({ preventScroll: true });
+      }, { once: true });
+      sourceZoom.showModal();
+    });
+    actions.append(pick, zoom);
+    $(".preview-card-head", card).append(actions);
+  }
 
   // Move existing DOM nodes, never clone inputs or their handlers.
   const physical = panels.physicalModelTab;
@@ -267,11 +371,12 @@
   function drawInternalCursor(ctx) {
     if (!ui.internalCursor || !els.physicalShowArticulation.checked) return;
     const { x, y } = ui.internalCursor;
+    const { width, height } = plotSize(ctx.canvas);
     ctx.save();
     ctx.strokeStyle = "rgba(152,192,226,0.42)"; ctx.lineWidth = 0.75;
     ctx.beginPath();
-    ctx.moveTo(0, y); ctx.lineTo(ctx.canvas.width, y);
-    ctx.moveTo(x, 0); ctx.lineTo(x, ctx.canvas.height); ctx.stroke();
+    ctx.moveTo(0, y); ctx.lineTo(width, y);
+    ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
     ctx.strokeStyle = "#c8ddf1"; ctx.lineWidth = 1;
     for (const radius of [8, 14]) {
       ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.stroke();
@@ -284,16 +389,17 @@
     ctx.stroke(); ctx.fillStyle = "#c8ddf1";
     ctx.beginPath(); ctx.arc(x, y, 1, 0, Math.PI * 2); ctx.fill();
     if (ui.internalDrag) {
-      ctx.font = "15px Segoe UI"; ctx.textAlign = "right";
-      ctx.fillText(labels[ui.internalDrag] || ui.internalDrag, ctx.canvas.width - 16, 28);
+      ctx.font = plotFont(15); ctx.textAlign = "right";
+      drawPlotText(ctx, labels[ui.internalDrag] || ui.internalDrag, width - 16, 28);
     }
     ctx.restore();
   }
   function modelPoint(event) {
     const canvas = els.physicalSagittalCanvas;
     const point = canvasPoint(event, canvas);
-    const scale = Math.min((canvas.width - 36) / 720, (canvas.height - 34) / 560);
-    return { x: (point.x - (canvas.width - 720 * scale) / 2) / scale, y: (point.y - (canvas.height - 560 * scale) / 2) / scale };
+    const { width, height } = plotSize(canvas);
+    const scale = Math.min((width - 36) / 720, (height - 34) / 560);
+    return { x: (point.x - (width - 720 * scale) / 2) / scale, y: (point.y - (height - 560 * scale) / 2) / scale };
   }
   function updateInternal(key, point) {
     if (!internalKeys.has(key)) return;
@@ -309,7 +415,7 @@
     document.body.dataset.workspace = stage[0];
     document.body.dataset.stage = id;
     document.body.dataset.mobilePane = "stage";
-    $("#currentStageTitle").textContent = `${stage[1] ? `${stage[1]}  ` : ""}${stage[2]}`;
+    $("#currentStageTitle").textContent = workflowTitles.get(stage[1]) ?? stage[2];
     $("#stageWorkspaceName").textContent = ({ design: "設計", speaker: "話者化", experiment: "実験・診断", reference: "資料" })[stage[0]];
     $("#inspectorTitle").textContent = id === "setupTab" ? "基本プロファイル" : stage[2];
     for (const button of $$("[data-workspace]")) {
@@ -321,8 +427,9 @@
     $("#rangeLegend").hidden = !["physicalModelTab", "vowelTab", "consonantTab"].includes(id);
     $("#floatingPreviewDock").hidden = !["physicalModelTab", "vowelTab", "consonantTab"].includes(id);
     if ($("#floatingPreviewDock").hidden) clearTimeout(ui.generationTimer);
-    $(".physical-vowel-selector").hidden = id === "consonantTab";
-    $("#auditionHeading").textContent = id === "consonantTab" ? "鼻音ターゲット＋単音プレビュー" : "母音ターゲット＋単音プレビュー";
+    $("#liveVowelPreviewBtn").hidden = !supportsLiveVowel(id);
+    if (!supportsLiveVowel(id)) stopLivePreview();
+    $("#auditionHeading").textContent = id === "consonantTab" ? "子音ターゲット＋単音プレビュー" : "母音ターゲット＋単音プレビュー";
     $("#playSampleButton").textContent = "再生";
     renderTree(id);
     main.scrollTop = 0; inspectorScroll.scrollTop = 0;
@@ -343,28 +450,22 @@
   function renderTree(id) {
     $("#sectionTree").replaceChildren();
     if (id === "setupTab") {
-      for (const [key, label] of [["body", "全身正面"], ["face", "頭頚部正面"], ["profile", "頭頚部側面"]]) treeAction(label, () => selectSourceView(key), ui.view === key);
+      for (const card of Object.values(sourceCards)) {
+        treeAction($("h3", card).textContent, () => {
+          document.body.dataset.mobilePane = "stage";
+          card.scrollIntoView({ block: "start" });
+          $(".source-pick", card).focus({ preventScroll: true });
+        });
+      }
     } else if (id === "physicalModelTab") {
-      treeAction("構音空間", () => $(".physical-model-shape-pane").scrollIntoView({ block: "start" }));
-      treeAction("伝達特性・音響", () => $(".physical-transfer-pane").scrollIntoView({ block: "start" }));
       for (const [label, key] of parameterGroups) treeAction(label, () => focusGroup(key));
-    } else if (["vowelTab", "consonantTab"].includes(id)) {
+    } else if (["vowelTab", "consonantTab", "nonverbalTab"].includes(id)) {
       treeAction("母音の調整", () => setActiveTab("vowelTab"), id === "vowelTab");
-      treeAction("鼻音の調整", () => setActiveTab("consonantTab"), id === "consonantTab");
+      treeAction(stages.consonantTab[2], () => setActiveTab("consonantTab"), id === "consonantTab");
+      treeAction(stages.nonverbalTab[2], () => setActiveTab("nonverbalTab"), id === "nonverbalTab");
     } else if (id === "experimentTab") {
       for (const button of $$("#experimentToolTabs button")) treeAction(button.textContent.trim(), () => { button.click(); main.scrollTop = 0; });
     }
-  }
-  function selectSourceView(mode) {
-    ui.view = mode;
-    for (const [key, card] of Object.entries(sourceCards)) card.hidden = key !== mode;
-    for (const button of $$("[data-source-view]")) {
-      button.classList.toggle("active", button.dataset.sourceView === mode);
-      button.setAttribute("aria-pressed", String(button.dataset.sourceView === mode));
-    }
-    $(".body-preview-row").hidden = mode !== "body";
-    $(".head-preview-grid").hidden = mode === "body";
-    renderTree("setupTab"); draw();
   }
 
   function previewSignature() {
@@ -372,22 +473,97 @@
       state.vowelAreaTuning, state.vowelWidthTuning, state.nasalTuning, state.vocalTractGeometry,
       currentOutputSampleRate(), state.physicalAuditionStages]);
   }
+  function supportsLiveVowel(id) {
+    return id === "physicalModelTab" || id === "vowelTab";
+  }
+  function scheduleAutoPreview() {
+    clearTimeout(ui.generationTimer);
+    if (!ui.liveSession && !document.hidden && !$("#floatingPreviewDock").hidden && $("#autoRegeneratePreview").checked) {
+      ui.generationTimer = setTimeout(() => generatePreview(false), 800);
+    }
+  }
+  function syncPreviewControls() {
+    const live = Boolean(ui.liveSession);
+    const button = $("#liveVowelPreviewBtn");
+    button.title = live ? "停止" : "連続再生";
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-pressed", String(live));
+    $("#playSampleButton").disabled = ui.generating;
+    $("#regeneratePreviewBtn").disabled = live || ui.generating;
+    $("#autoRegeneratePreview").disabled = live;
+  }
+  function finishLivePreview(session, error) {
+    if (ui.liveSession !== session) return;
+    ui.liveSession = null;
+    syncPreviewControls();
+    const ready = ui.audioKey === previewSignature() && ui.previewBlob;
+    $("#auditionStatus").textContent = error ? `連続再生失敗: ${error.message ?? error}`
+      : ready ? "生成済み" : ui.audioKey ? "変更あり" : "未生成";
+    if (!ready && !error) scheduleAutoPreview();
+  }
+  function stopLivePreview() {
+    const session = ui.liveSession;
+    if (!session) return;
+    stopLiveVowelPlayback();
+    finishLivePreview(session);
+  }
+  async function toggleLivePreview() {
+    if (ui.liveSession) {
+      stopLivePreview();
+      return;
+    }
+    if (!supportsLiveVowel(state.activeTab) || document.hidden) return;
+    clearTimeout(ui.generationTimer);
+    ui.previewRequest++;
+    ui.generating = false;
+    const player = $("#physicalPreviewAudio");
+    player.pause();
+    if (player.readyState > 0) player.currentTime = 0;
+    const session = { signature: previewSignature() };
+    ui.liveSession = session;
+    syncPreviewControls();
+    $("#auditionStatus").textContent = "連続再生を準備中";
+    try {
+      const params = withAppliedInputs(() => buildLiveVowelParameters());
+      await startLiveVowelPlayback(params, error => finishLivePreview(session, error));
+      if (ui.liveSession === session) $("#auditionStatus").textContent = "連続再生中";
+    } catch (error) {
+      finishLivePreview(session, error);
+    }
+  }
+  function updateLivePreview(signature) {
+    const session = ui.liveSession;
+    if (!session || session.signature === signature) return;
+    session.signature = signature;
+    try {
+      updateLiveVowelPlayback(withAppliedInputs(() => buildLiveVowelParameters()));
+    } catch (error) {
+      finishLivePreview(session, error);
+      stopLiveVowelPlayback();
+    }
+  }
   async function generatePreview(play = false) {
+    if (ui.liveSession) {
+      if (!play) return;
+      stopLivePreview();
+    }
     if (ui.generating) return;
+    const request = ++ui.previewRequest;
     clearTimeout(ui.generationTimer);
     const key = previewSignature();
     if (ui.audioKey === key && ui.previewBlob) {
       if (play) {
         try { await $("#physicalPreviewAudio").play(); }
-        catch (error) { $("#auditionStatus").textContent = `再生失敗: ${error.message}`; }
+        catch (error) { if (request === ui.previewRequest) $("#auditionStatus").textContent = `再生失敗: ${error.message}`; }
       }
       return;
     }
     ui.generating = true; $("#auditionStatus").textContent = "生成中";
-    $("#playSampleButton").disabled = true; $("#regeneratePreviewBtn").disabled = true;
+    syncPreviewControls();
     try {
       // Yield before synchronous CPU synthesis so the busy state can paint.
       await new Promise(resolve => setTimeout(resolve, 30));
+      if (request !== ui.previewRequest) return;
       if (key !== previewSignature() || $("#floatingPreviewDock").hidden) {
         $("#auditionStatus").textContent = "変更あり";
         return;
@@ -398,7 +574,8 @@
       const blob = encodeWav(audio.samples, audio.sampleRate);
       if (ui.audioUrl) URL.revokeObjectURL(ui.audioUrl);
       ui.audioUrl = URL.createObjectURL(blob); ui.previewBlob = blob; ui.audioKey = key; state.lastWav = blob;
-      const player = $("#physicalPreviewAudio"); player.src = ui.audioUrl; player.hidden = false;
+      const player = $("#physicalPreviewAudio"); player.src = ui.audioUrl;
+      vowelSignalMonitor?.setPreview(state.activeTab === "consonantTab" ? null : audio, ui.audioUrl, selectedVowel());
       if (audio.stage_spectra) {
         state.lastPhysicalSynthesisDiagnostic = { vowel: selectedVowel(), analysis_revision: state.analysisRevision,
           audition_stages: audio.audition_stages, rendered_spectrum_diagnostic: audio.rendered_spectrum_diagnostic, stage_spectra: audio.stage_spectra };
@@ -415,10 +592,12 @@
       if (play && key === previewSignature()) await player.play();
       draw();
     } catch (error) {
-      $("#auditionStatus").textContent = `生成・再生失敗: ${error.message}`;
+      if (request === ui.previewRequest) $("#auditionStatus").textContent = `生成・再生失敗: ${error.message}`;
     } finally {
-      ui.generating = false;
-      $("#playSampleButton").disabled = false; $("#regeneratePreviewBtn").disabled = false;
+      if (request === ui.previewRequest) {
+        ui.generating = false;
+        syncPreviewControls();
+      }
     }
   }
   function decorateRange(row, input, item, bounds) {
@@ -452,6 +631,9 @@
     ui.renderQueued = true;
     requestAnimationFrame(() => {
       ui.renderQueued = false;
+      syncSpeakerProfile();
+      const signature = previewSignature();
+      updateLivePreview(signature);
       $("#referencePending").hidden = !ui.pending;
       for (const id of ["saveProjectBtn", "saveJsonBtn", "exportVoiceControlProfileBtn"]) {
         $(`#${id}`).disabled = ui.pending;
@@ -479,18 +661,23 @@
         const item = state.constraints[row.dataset.constraintKey]; const input = $("input[type=range]", row);
         if (item && input) decorateRange(row, input, item, { min: Number(input.min), max: Number(input.max) });
       }
-      const signature = previewSignature();
       if (signature !== ui.previewKey) {
         ui.previewKey = signature;
-        if (!ui.generating) $("#auditionStatus").textContent = ui.audioKey ? "変更あり" : "未生成";
-        clearTimeout(ui.generationTimer);
-        if ($("#autoRegeneratePreview").checked && !$("#floatingPreviewDock").hidden) ui.generationTimer = setTimeout(() => generatePreview(false), 800);
+        if (!ui.generating && !ui.liveSession) $("#auditionStatus").textContent = ui.audioKey ? "変更あり" : "未生成";
+        scheduleAutoPreview();
       }
     });
   }
 
   window.CVD_WORKSPACE = {
-    captureSource, resetSource: () => { ui.source = null; ui.pending = false; },
+    profileOpened, profileLoadFailed,
+    captureSource,
+    resetSource() {
+      const { source, pending } = ui;
+      ui.source = null;
+      ui.pending = false;
+      return () => { ui.source = source; ui.pending = pending; };
+    },
     referenceChanged, withAppliedInputs, designPoints,
     designDirection: () => ui.source?.values.profileDirectionInput,
     drawReferenceUnderlay, drawInternalPoints, drawInternalCursor, isInternalPoint: key => internalKeys.has(key),
@@ -501,6 +688,7 @@
   $("#applyReferenceBtn").addEventListener("click", runBasicAnalysis);
   $("#applyReferenceBtn").title = "参照を適用し、手動調整した中心値も推定値に戻します";
   $("#discardReferenceBtn").addEventListener("click", discardReference);
+  $("#liveVowelPreviewBtn").addEventListener("click", toggleLivePreview);
   $("#regeneratePreviewBtn").addEventListener("click", () => { ui.audioKey = null; generatePreview(false); });
   $("#autoRegeneratePreview").addEventListener("change", () => {
     clearTimeout(ui.generationTimer);
@@ -538,7 +726,6 @@
     if (ui.internalDrag) { ui.internalDrag = null; els.physicalSagittalCanvas.releasePointerCapture(event.pointerId); draw(); }
   });
   for (const button of $$("[data-workspace]")) button.addEventListener("click", () => setActiveTab(({ design: "setupTab", speaker: "seedSearchTab", experiment: "experimentTab" })[button.dataset.workspace]));
-  for (const button of $$("[data-source-view]")) button.addEventListener("click", () => selectSourceView(button.dataset.sourceView));
   for (const button of $$("[data-mobile-pane]")) button.addEventListener("click", () => { document.body.dataset.mobilePane = button.dataset.mobilePane; });
   $("#openReferences").addEventListener("click", () => setActiveTab("referenceTab"));
   $("#parameterSearch").addEventListener("input", event => {
@@ -560,7 +747,366 @@
   document.addEventListener("input", event => {
     if (event.target.closest(".inspector-page, #vowelTab, #consonantTab, #floatingPreviewDock")) render();
   });
-  window.addEventListener("beforeunload", () => { clearTimeout(ui.generationTimer); if (ui.audioUrl) URL.revokeObjectURL(ui.audioUrl); });
-  for (const button of $$(".header-actions button")) button.title ||= button.textContent.trim();
-  selectSourceView("body"); navigate(state.activeTab); render();
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopLivePreview(); });
+  window.addEventListener("pagehide", stopLivePreview);
+  window.addEventListener("beforeunload", () => { stopLivePreview(); clearTimeout(ui.generationTimer); if (ui.audioUrl) URL.revokeObjectURL(ui.audioUrl); });
+  navigate(state.activeTab); render();
+})();
+
+/**
+ * Three.js r180 · projection math from src/math/Matrix4.js and Vector3.js.
+ * Only the methods used by the offline formant view are included.
+ *
+ * The MIT License
+ *
+ * Copyright © 2010-2025 three.js authors
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+function formantThreeMath() {
+  const WebGLCoordinateSystem = 2000;
+  const WebGPUCoordinateSystem = 2001;
+  class Matrix4 {
+    constructor( n11, n12, n13, n14, n21, n22, n23, n24, n31, n32, n33, n34, n41, n42, n43, n44 ) {
+      Matrix4.prototype.isMatrix4 = true;
+      this.elements = [
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1
+      ];
+      if ( n11 !== undefined ) {
+        this.set( n11, n12, n13, n14, n21, n22, n23, n24, n31, n32, n33, n34, n41, n42, n43, n44 );
+      }
+    }
+    set( n11, n12, n13, n14, n21, n22, n23, n24, n31, n32, n33, n34, n41, n42, n43, n44 ) {
+      const te = this.elements;
+      te[ 0 ] = n11; te[ 4 ] = n12; te[ 8 ] = n13; te[ 12 ] = n14;
+      te[ 1 ] = n21; te[ 5 ] = n22; te[ 9 ] = n23; te[ 13 ] = n24;
+      te[ 2 ] = n31; te[ 6 ] = n32; te[ 10 ] = n33; te[ 14 ] = n34;
+      te[ 3 ] = n41; te[ 7 ] = n42; te[ 11 ] = n43; te[ 15 ] = n44;
+      return this;
+    }
+    makeRotationX( theta ) {
+      const c = Math.cos( theta ), s = Math.sin( theta );
+      this.set(
+        1, 0, 0, 0,
+        0, c, - s, 0,
+        0, s, c, 0,
+        0, 0, 0, 1
+      );
+      return this;
+    }
+    makeRotationY( theta ) {
+      const c = Math.cos( theta ), s = Math.sin( theta );
+      this.set(
+         c, 0, s, 0,
+         0, 1, 0, 0,
+        - s, 0, c, 0,
+         0, 0, 0, 1
+      );
+      return this;
+    }
+    multiplyMatrices( a, b ) {
+      const ae = a.elements;
+      const be = b.elements;
+      const te = this.elements;
+      const a11 = ae[ 0 ], a12 = ae[ 4 ], a13 = ae[ 8 ], a14 = ae[ 12 ];
+      const a21 = ae[ 1 ], a22 = ae[ 5 ], a23 = ae[ 9 ], a24 = ae[ 13 ];
+      const a31 = ae[ 2 ], a32 = ae[ 6 ], a33 = ae[ 10 ], a34 = ae[ 14 ];
+      const a41 = ae[ 3 ], a42 = ae[ 7 ], a43 = ae[ 11 ], a44 = ae[ 15 ];
+      const b11 = be[ 0 ], b12 = be[ 4 ], b13 = be[ 8 ], b14 = be[ 12 ];
+      const b21 = be[ 1 ], b22 = be[ 5 ], b23 = be[ 9 ], b24 = be[ 13 ];
+      const b31 = be[ 2 ], b32 = be[ 6 ], b33 = be[ 10 ], b34 = be[ 14 ];
+      const b41 = be[ 3 ], b42 = be[ 7 ], b43 = be[ 11 ], b44 = be[ 15 ];
+      te[ 0 ] = a11 * b11 + a12 * b21 + a13 * b31 + a14 * b41;
+      te[ 4 ] = a11 * b12 + a12 * b22 + a13 * b32 + a14 * b42;
+      te[ 8 ] = a11 * b13 + a12 * b23 + a13 * b33 + a14 * b43;
+      te[ 12 ] = a11 * b14 + a12 * b24 + a13 * b34 + a14 * b44;
+      te[ 1 ] = a21 * b11 + a22 * b21 + a23 * b31 + a24 * b41;
+      te[ 5 ] = a21 * b12 + a22 * b22 + a23 * b32 + a24 * b42;
+      te[ 9 ] = a21 * b13 + a22 * b23 + a23 * b33 + a24 * b43;
+      te[ 13 ] = a21 * b14 + a22 * b24 + a23 * b34 + a24 * b44;
+      te[ 2 ] = a31 * b11 + a32 * b21 + a33 * b31 + a34 * b41;
+      te[ 6 ] = a31 * b12 + a32 * b22 + a33 * b32 + a34 * b42;
+      te[ 10 ] = a31 * b13 + a32 * b23 + a33 * b33 + a34 * b43;
+      te[ 14 ] = a31 * b14 + a32 * b24 + a33 * b34 + a34 * b44;
+      te[ 3 ] = a41 * b11 + a42 * b21 + a43 * b31 + a44 * b41;
+      te[ 7 ] = a41 * b12 + a42 * b22 + a43 * b32 + a44 * b42;
+      te[ 11 ] = a41 * b13 + a42 * b23 + a43 * b33 + a44 * b43;
+      te[ 15 ] = a41 * b14 + a42 * b24 + a43 * b34 + a44 * b44;
+      return this;
+    }
+    makeOrthographic( left, right, top, bottom, near, far, coordinateSystem = WebGLCoordinateSystem, reversedDepth = false ) {
+      const te = this.elements;
+      const x = 2 / ( right - left );
+      const y = 2 / ( top - bottom );
+      const a = - ( right + left ) / ( right - left );
+      const b = - ( top + bottom ) / ( top - bottom );
+      let c, d;
+      if ( reversedDepth ) {
+        c = 1 / ( far - near );
+        d = far / ( far - near );
+      } else {
+        if ( coordinateSystem === WebGLCoordinateSystem ) {
+          c = - 2 / ( far - near );
+          d = - ( far + near ) / ( far - near );
+        } else if ( coordinateSystem === WebGPUCoordinateSystem ) {
+          c = - 1 / ( far - near );
+          d = - near / ( far - near );
+        } else {
+          throw new Error( 'THREE.Matrix4.makeOrthographic(): Invalid coordinate system: ' + coordinateSystem );
+        }
+      }
+      te[ 0 ] = x;    te[ 4 ] = 0;    te[ 8 ] = 0;     te[ 12 ] = a;
+      te[ 1 ] = 0;     te[ 5 ] = y;    te[ 9 ] = 0;     te[ 13 ] = b;
+      te[ 2 ] = 0;     te[ 6 ] = 0;    te[ 10 ] = c;    te[ 14 ] = d;
+      te[ 3 ] = 0;     te[ 7 ] = 0;    te[ 11 ] = 0;    te[ 15 ] = 1;
+      return this;
+    }
+  }
+  class Vector3 {
+    constructor( x = 0, y = 0, z = 0 ) {
+      Vector3.prototype.isVector3 = true;
+      this.x = x;
+      this.y = y;
+      this.z = z;
+    }
+    applyMatrix4( m ) {
+      const x = this.x, y = this.y, z = this.z;
+      const e = m.elements;
+      const w = 1 / ( e[ 3 ] * x + e[ 7 ] * y + e[ 11 ] * z + e[ 15 ] );
+      this.x = ( e[ 0 ] * x + e[ 4 ] * y + e[ 8 ] * z + e[ 12 ] ) * w;
+      this.y = ( e[ 1 ] * x + e[ 5 ] * y + e[ 9 ] * z + e[ 13 ] ) * w;
+      this.z = ( e[ 2 ] * x + e[ 6 ] * y + e[ 10 ] * z + e[ 14 ] ) * w;
+      return this;
+    }
+    project( camera ) {
+      return this.applyMatrix4( camera.matrixWorldInverse ).applyMatrix4( camera.projectionMatrix );
+    }
+  }
+  return { Matrix4, Vector3 };
+}
+
+(() => {
+  const view = document.getElementById("vowelFormantView");
+  const readout = document.getElementById("vowelFormantValues");
+  if (!view || !readout) return;
+  const { Matrix4, Vector3 } = formantThreeMath();
+  const vowels = ["a", "i", "u", "e", "o"];
+  const namespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(namespace, "svg");
+  svg.setAttribute("width", "100%");
+  svg.setAttribute("height", "100%");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "F1・F2・F3の三次元フォルマントプロット");
+  view.append(svg);
+  view.title = "ドラッグまたは矢印キーで回転、Homeで視点を戻す";
+
+  let yaw = -0.72;
+  let pitch = 0.38;
+  let pointer = null;
+  let frame = 0;
+  let previousKey = "";
+  let model = null;
+  let analyzedTransfer = null;
+  let peaks = [];
+  const referenceColor = "#a6bef0";
+  const estimateColor = "#65d6bd";
+
+  // SVG keeps labels sharp at every device scale. Three.js projects the grid,
+  // axis scales, target coordinates and model estimate through the same camera.
+  function render() {
+    frame = 0;
+    const width = view.clientWidth, height = view.clientHeight;
+    if (!model || width < 70 || height < 80) return;
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const layer = document.createDocumentFragment();
+    const add = (tag, attributes, content) => {
+      const item = document.createElementNS(namespace, tag);
+      for (const [key, value] of Object.entries(attributes)) item.setAttribute(key, value);
+      if (content !== undefined) item.textContent = content;
+      layer.append(item);
+      return item;
+    };
+    const line = (a, b, stroke, extra = {}) => add("line", {
+      x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke, ...extra,
+    });
+    const text = (x, y, value, fill, size = 12) => add("text", {
+      x, y, fill, "font-size": size, "font-family": '"Segoe UI","Yu Gothic UI",sans-serif',
+    }, value);
+    const camera = {
+      matrixWorldInverse: new Matrix4().multiplyMatrices(new Matrix4().makeRotationX(pitch), new Matrix4().makeRotationY(yaw)),
+      projectionMatrix: new Matrix4().makeOrthographic(-1, 1, 1, -1, -4, 4),
+    };
+    const project = ([x, y, z]) => new Vector3(x, y, z).project(camera);
+    const corners = [];
+    for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) corners.push(project([x, y, z]));
+    const halfWidth = Math.max(...corners.map(point => Math.abs(point.x)));
+    const halfHeight = Math.max(...corners.map(point => Math.abs(point.y)));
+    const scale = Math.min((width / 2 - 41) / halfWidth, (height - 53) / (2 * halfHeight));
+    const screen = coordinates => {
+      const point = project(coordinates);
+      return { x: width / 2 + point.x * scale, y: (height + 17) / 2 - point.y * scale, depth: point.z };
+    };
+    const edge = (start, end, stroke, extra) => line(screen(start), screen(end), stroke, extra);
+    const origin = [-1, -1, -1];
+    for (let i = 0; i <= 4; i++) {
+      const t = -1 + i / 2;
+      edge([-1, -1, t], [1, -1, t], "#36414f");
+      edge([t, -1, -1], [t, -1, 1], "#36414f");
+      edge([-1, t, -1], [1, t, -1], "#283340");
+      edge([-1, t, -1], [-1, t, 1], "#283340");
+    }
+    // Frequency order is F1 on x, F2 on z (depth), F3 on y (height).
+    const axes = [
+      { name: "F1", end: [1, -1, -1], color: "#aec5ed" },
+      { name: "F2", end: [-1, -1, 1], color: "#e3b989" },
+      { name: "F3", end: [-1, 1, -1], color: "#b7aadf" },
+    ];
+    const previousLabels = [];
+    function placeLabel(point, content, color, preferLeft = false) {
+      const boxWidth = 7 * content.length + 3, boxHeight = 15;
+      const offsets = [7, -boxWidth - 7];
+      if (preferLeft) offsets.reverse();
+      const options = [];
+      for (const dy of [-5, 13, -20, 28, -35, 43]) for (const dx of offsets) {
+        const x = Math.max(3, Math.min(width - boxWidth - 3, point.x + dx));
+        const y = Math.max(37, Math.min(height - 5, point.y + dy));
+        const box = { x, y: y - 12, right: x + boxWidth, bottom: y + boxHeight - 12 };
+        const overlap = previousLabels.reduce((area, other) => area +
+          Math.max(0, Math.min(box.right, other.right) - Math.max(box.x, other.x)) *
+          Math.max(0, Math.min(box.bottom, other.bottom) - Math.max(box.y, other.y)), 0);
+        options.push({ x, y, box, overlap });
+      }
+      const label = options.reduce((best, option) => option.overlap < best.overlap ? option : best);
+      previousLabels.push(label.box);
+      if (Math.abs(label.y - point.y) > 15) {
+        line(point, { x: Math.max(label.x, Math.min(label.box.right, point.x)), y: label.y - 4 }, color, { opacity: 0.62 });
+      }
+      const node = text(label.x, label.y, content, color);
+      node.setAttribute("paint-order", "stroke");
+      node.setAttribute("stroke", "#191c22");
+      node.setAttribute("stroke-width", "3");
+    }
+    for (const [index, axis] of axes.entries()) {
+      edge(origin, axis.end, axis.color, { "stroke-width": 1.4 });
+      for (const mark of [0.25, 0.5, 0.75, 1]) {
+        const pos = screen(origin.map((start, dimension) => start + (axis.end[dimension] - start) * mark));
+        line({ x: pos.x - 2, y: pos.y + 2 }, { x: pos.x + 2, y: pos.y - 2 }, axis.color);
+      }
+      const tip = screen(axis.end);
+      placeLabel(tip, `${axis.name} ${model.limits[index] / 1000}k`, axis.color, tip.x < width / 2);
+    }
+    const zero = screen(origin);
+    placeLabel(zero, "0", "#9aabbc", true);
+
+    const drawPoint = marker => {
+      const point = marker.point;
+      if (marker.estimated) {
+        const floor = screen([marker.world[0], -1, marker.world[2]]);
+        line(point, floor, estimateColor, { "stroke-dasharray": "3 3", opacity: 0.7 });
+        add("path", { d: `M ${point.x} ${point.y - 6} l 6 6 -6 6 -6 -6 z`, fill: estimateColor, stroke: "#102f2c", "data-estimate": marker.vowel });
+      } else {
+        add("circle", { cx: point.x, cy: point.y, r: marker.vowel === model.vowel ? 5 : 3.6,
+          fill: "#191c22", stroke: referenceColor, "stroke-width": marker.vowel === model.vowel ? 2.5 : 1.5, "data-reference": marker.vowel });
+      }
+    };
+    const points = model.markers.map(marker => {
+      const [f1, f2, f3] = marker.frequencies.map((frequency, index) => 2 * frequency / model.limits[index] - 1);
+      const world = [f1, f3, f2];
+      return { ...marker, world, point: screen(world) };
+    }).sort((a, b) => b.point.depth - a.point.depth);
+    points.forEach(drawPoint);
+    for (const marker of points.filter(point => !point.estimated)) {
+      placeLabel(marker.point, `/${marker.vowel}/`, referenceColor);
+    }
+    add("circle", { cx: 13, cy: 13, r: 3.5, fill: "none", stroke: referenceColor, "stroke-width": 1.5 });
+    text(22, 17, "母音参照", referenceColor);
+    add("path", { d: "M89 8 l5 5 -5 5 -5 -5 z", fill: estimateColor });
+    text(99, 17, "声道推定", estimateColor);
+    const unit = text(width - 9, 17, "Hz", "#a5afbd");
+    unit.setAttribute("text-anchor", "end");
+    svg.replaceChildren(layer);
+  }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(render);
+  }
+  function reset() {
+    yaw = -0.72; pitch = 0.38;
+    schedule();
+  }
+  function rotate(dx, dy) {
+    yaw += dx;
+    pitch = Math.max(-1.15, Math.min(1.15, pitch + dy));
+    schedule();
+  }
+  document.getElementById("vowelFormantReset")?.addEventListener("click", reset);
+  view.addEventListener("pointerdown", event => {
+    if (pointer || event.button !== 0) return;
+    view.setPointerCapture(event.pointerId);
+    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  view.addEventListener("pointermove", event => {
+    if (event.pointerId !== pointer?.id) return;
+    rotate((event.clientX - pointer.x) * 0.011, (event.clientY - pointer.y) * 0.011);
+    pointer.x = event.clientX; pointer.y = event.clientY;
+  });
+  view.addEventListener("lostpointercapture", () => { pointer = null; });
+  view.addEventListener("keydown", event => {
+    const turns = { ArrowLeft: [-0.12, 0], ArrowRight: [0.12, 0], ArrowUp: [0, -0.12], ArrowDown: [0, 0.12] };
+    if (turns[event.key]) rotate(...turns[event.key]);
+    else if (event.key === "Home") reset();
+    else return;
+    event.preventDefault();
+  });
+  new ResizeObserver(schedule).observe(view);
+  window.CVD_FORMANTS = {
+    update(geometry, vowel, areaFunction, transfer) {
+      const length = areaFunction?.vocal_tract_length_cm ?? geometry?.vocal_tract_length_cm;
+      const markers = vowels.map(name => {
+        const ref = name === vowel && areaFunction?.formant_target_reference
+          ? areaFunction.formant_target_reference : currentVowelReference(name, length);
+        return { vowel: name, frequencies: ref.target_formants_hz.slice(0, 3) };
+      }).filter(marker => marker.frequencies.length === 3 && marker.frequencies.every(value => Number.isFinite(value) && value > 0));
+      if (transfer !== analyzedTransfer) {
+        analyzedTransfer = transfer;
+        // The physical chart annotates the eight most prominent peaks up to 12 kHz.
+        // Inspect the low-frequency response itself so weaker formants still appear.
+        const lowBand = transfer?.spectrum?.filter(bin => bin.frequency_hz <= 6000) ?? [];
+        peaks = lowBand.length >= 3
+          ? selectResonancePeaks(lowBand, 180, lowBand.length).slice(0, 3).map(peak => peak.frequency_hz) : [];
+      }
+      if (peaks.length === 3) markers.push({ estimated: true, vowel, frequencies: peaks });
+      const key = JSON.stringify([vowel, markers, Boolean(transfer)]);
+      if (key === previousKey) return;
+      previousKey = key;
+      const limits = [0, 1, 2].map(index => {
+        const max = Math.max(500, ...markers.map(marker => marker.frequencies[index]));
+        return Math.ceil(max * 1.10 / 500) * 500;
+      });
+      model = { markers, limits, vowel };
+      const values = peaks.length === 3 ? peaks.map((value, i) => `F${i + 1} ${Math.round(value)} Hz`).join(" · ")
+        : transfer ? "3つの共鳴ピークを推定できません" : "解析更新待ち";
+      readout.textContent = `/${vowel}/  ${values}`;
+      readout.title = "選択母音の声道伝達特性から、周波数順の低次3ピークをフォルマントとして推定";
+      schedule();
+    },
+  };
 })();

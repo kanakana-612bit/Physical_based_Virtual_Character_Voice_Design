@@ -1,3 +1,4 @@
+const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 
@@ -36,8 +37,9 @@ if (!/id="syllableSetInput"[\s\S]*value="japanese_core_cv"/.test(indexHtml)
   || !/id="recordAuditoryEvaluationBtn"/.test(indexHtml)) {
   throw new Error("Syllable dataset export or vowel A(x) tuning controls are missing from the UI");
 }
-if (!/data-tab-target="vowelTab"><span>03<\/span>母音確認<\/button>/.test(indexHtml)
-  || !/data-tab-target="consonantTab"[^>]*>鼻音確認<\/button>/.test(indexHtml)
+if (!/data-tab-target="vowelTab"><span>03<\/span>声の確認<\/button>/.test(indexHtml)
+  || !/data-tab-target="consonantTab"[^>]*>子音の調整<\/button>/.test(indexHtml)
+  || !/data-tab-target="nonverbalTab"[^>]*>非言語的発声（仮）<\/button>/.test(indexHtml)
   || !/id="vowelExecutionSliders"/.test(indexHtml)
   || !/id="consonantExecutionSliders"/.test(indexHtml)
   || !/id="vowelCalibrationMount"/.test(indexHtml)
@@ -45,7 +47,7 @@ if (!/data-tab-target="vowelTab"><span>03<\/span>母音確認<\/button>/.test(in
   throw new Error("Vowel and consonant calibration workspaces are missing from the workflow tabs");
 }
 for (const id of [
-  "nasalTokenSelect",
+  "consonantSelect",
   "nasalProfileCanvas",
   "nasalClosurePositionInput",
   "nasalClosureAreaInput",
@@ -138,6 +140,7 @@ function makeContext() {
     save() {},
     restore() {},
     quadraticCurveTo() {},
+    bezierCurveTo() {},
   };
 }
 
@@ -381,13 +384,14 @@ state.constraints = {
 const diagnosticVtlCm = Number(process.env.CVD_TRANSFER_VTL_CM);
 if (Number.isFinite(diagnosticVtlCm)) state.constraints.vocal_tract_length_cm.center = diagnosticVtlCm;
 state.vocalTractGeometry = buildVocalTractGeometry();
+const legacyAreaPositions = [0.08, 0.2, 0.34, 0.5, 0.66, 0.82, 0.94];
 if (process.env.CVD_A_CALIBRATION_SWEEP === "1") {
   const diagnosticSampleRate = Number(process.env.CVD_TRANSFER_SAMPLE_RATE) || 96000;
   const target = currentVowelReference("a", state.constraints.vocal_tract_length_cm.center).target_formants_hz;
   const weights = [4, 4, 1.4, 0.8];
   const evaluate = (gains) => {
     state.vowelAreaTuning = {
-      a: AREA_TUNING_HANDLES.map((position, index) => ({ position, gain: gains[index] })),
+      a: legacyAreaPositions.map((position, index) => ({ position, gain: gains[index] })),
     };
     const areaFunction = buildTubeAreaFunction(state.vocalTractGeometry, "a", diagnosticSampleRate);
     const transfer = analyzeTubeTransfer("a", {
@@ -407,9 +411,9 @@ if (process.env.CVD_A_CALIBRATION_SWEEP === "1") {
     score += gains.reduce((sum, gain) => sum + Math.pow(Math.log(gain), 2) * 0.025, 0);
     return { score, gains: gains.slice(), resonances, areas_cm2: areaFunction.areas_cm2 };
   };
-  let best = evaluate(AREA_TUNING_HANDLES.map(() => 1));
+  let best = evaluate(legacyAreaPositions.map(() => 1));
   const coarseValues = [0.5, 0.68, 0.84, 1, 1.18, 1.42, 1.72];
-  for (let handleIndex = 0; handleIndex < AREA_TUNING_HANDLES.length; handleIndex++) {
+  for (let handleIndex = 0; handleIndex < legacyAreaPositions.length; handleIndex++) {
     for (const value of coarseValues) {
       const candidate = best.gains.slice();
       candidate[handleIndex] = value;
@@ -418,7 +422,7 @@ if (process.env.CVD_A_CALIBRATION_SWEEP === "1") {
     }
   }
   for (const radius of [0.18, 0.09, 0.045]) {
-    for (let handleIndex = 0; handleIndex < AREA_TUNING_HANDLES.length; handleIndex++) {
+    for (let handleIndex = 0; handleIndex < legacyAreaPositions.length; handleIndex++) {
       for (const direction of [-1, 1]) {
         const candidate = best.gains.slice();
         candidate[handleIndex] = Math.max(AREA_TUNING_GAIN_MIN, Math.min(AREA_TUNING_GAIN_MAX, candidate[handleIndex] + radius * direction));
@@ -548,9 +552,125 @@ if (!iAreaBaseline.articulation_target.cross_section || iAreaBaseline.cross_sect
 }
 const sumLateralArea = (areaFunction) => areaFunction.cross_sections_2_5d.reduce((total, section) => total + section.lateral_channel_area_cm2, 0);
 const totalAreaDelta = (left, right) => left.areas_cm2.reduce((total, area, index) => total + Math.abs(area - right.areas_cm2[index]), 0);
-state.vowelAreaTuning = { i: normalizedAreaTuningPoints("i").map((point) => point.position === 0.66 ? { ...point, gain: 1.35 } : point) };
+{
+  const values = [4, 1, 0, 0, 0, 2, 3];
+  const sections = values.map((area, i) => ({ position: i / (values.length - 1), area }));
+  const segments = [];
+  const ctx = { beginPath() {}, moveTo() {}, bezierCurveTo(...args) { segments.push(args); }, stroke() {} };
+  const identity = value => value;
+  const curve = drawProfileLine(ctx, sections, "area", "#000", identity, identity, 1);
+  assert.equal(segments.length, values.length - 1);
+  for (const [i, [x1, y1, x2, y2, x3, y3]] of segments.entries()) {
+    assert.equal(x3, sections[i + 1].position);
+    assert.equal(y3, values[i + 1]);
+    for (const t of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const u = 1 - t;
+      const x = u ** 3 * sections[i].position + 3 * u * t * (u * x1 + t * x2) + t ** 3 * x3;
+      const y = u ** 3 * values[i] + 3 * u * t * (u * y1 + t * y2) + t ** 3 * y3;
+      assert.ok(y >= Math.min(values[i], y3) - 1e-10 && y <= Math.max(values[i], y3) + 1e-10, "Bounded tract spline");
+      assert.ok(Math.abs(areaAtPositionFromArray(values, x) - y) < 1e-10, "Handle and painted curve agree");
+    }
+  }
+  assert.equal(profileSplineValue(curve, 0.6), 0, "Sealed interval stays exactly at zero");
+  assert.ok(profileSplineValue(curve, 0.25) < 0.5, "Curved approach to the contact");
+}
+{
+  const makeKernel = Function(liveVowelKernelSource() + "; return createLiveVowelKernel;")();
+  for (const rate of SUPPORTED_OUTPUT_SAMPLE_RATES) {
+    const params = buildLiveVowelParameters("a", rate);
+    const voice = makeKernel(rate, { ...params, amplitude: 0 });
+    const silent = new Float32Array(Math.round(rate * 0.32));
+    voice.render(silent);
+    assert.ok(silent.every(sample => sample === 0), "Live level matching preserves silence");
+    function measureAfterUpdate(next) {
+      voice.update(next);
+      const meter = createAuditionLevelMeter(rate);
+      const block = new Float32Array(128);
+      let energy = 0, count = 0, peak = 0;
+      for (let offset = 0; offset < rate * 0.6; offset += block.length) {
+        voice.render(block);
+        for (const sample of block) {
+          peak = Math.max(peak, Math.abs(sample));
+          const weighted = meter.sample(sample);
+          if (offset >= rate * 0.26) {
+            energy += weighted * weighted;
+            count++;
+          }
+        }
+      }
+      assert.ok(peak <= AUDITION_PEAK_LIMIT + 1e-6, "Live audition peak guard");
+      return 10 * Math.log10(energy / count / AUDITION_TARGET_RMS ** 2);
+    }
+    for (const vowel of ["a", "i", "u", "e", "o"]) {
+      const errorDb = measureAfterUpdate(buildLiveVowelParameters(vowel, rate));
+      assert.ok(Math.abs(errorDb) < 0.8, vowel + " sustained audition level at " + rate + " Hz: " + errorDb);
+    }
+    const quieter = buildLiveVowelParameters("o", rate);
+    quieter.pressure *= 0.5;
+    assert.ok(measureAfterUpdate(quieter) < -1, "Live pressure edits remain audible within a vowel");
+  }
+}
+for (const vowel of ["a", "i", "u", "e", "o"]) {
+  const points = normalizedAreaTuningPoints(vowel);
+  assert.equal(points.length, 19, vowel + " manual A(x) handles");
+  const plot = { left: 46, right: 850 };
+  for (const [index, point] of points.entries()) {
+    const expected = index === 0 ? 0 : index === 18 ? 1 : 0.08 + (index - 1) * 0.86 / 16;
+    assert.ok(Math.abs(point.position - expected) < 1e-10, vowel + " endpoint and interior A(x) handles");
+    assert.equal(point.gain, 1);
+    const x = plot.left + expected * (plot.right - plot.left);
+    assert.equal(nearestAreaTuningHandle({ x }, { vowel, plot }).handleIndex, index);
+  }
+  assert.deepEqual(normalizedWidthTuningPoints(vowel).map(point => point.position), [...legacyAreaPositions, 1]);
+}
+{
+  const legacyU = [{ position: 0.08, gain: 1.4 }, { position: 0.34, gain: 1.6 }, { position: 0.94, gain: 0.85 }];
+  const previousO = Array.from({ length: 13 }, (_, index) => ({
+    position: 0.08 + (0.94 - 0.08) * (index / 12), gain: 1 + (index % 3) * 0.2,
+  }));
+  state.vowelAreaTuning = normalizeLoadedAreaTuning({ control_points: { u: legacyU, o: previousO } });
+  const flat = Array(101).fill(1);
+  const oldCurve = applyAreaTuning(flat, "u");
+  for (const [index, gain] of [[0, 1.4], [11, 1.3375], [20, 1], [27, 1.3], [34, 1.6], [42, 1.3], [100, 0.85]]) {
+    assert.ok(Math.abs(oldCurve[index] - gain) < 1e-8, "Legacy /u/ A(x) at " + index + "%");
+  }
+  const displayed = normalizedAreaTuningPoints("u").map(point => point.gain);
+  const unedited = exportVowelAreaTuning();
+  assert.ok(unedited.control_points.u.every(point => legacyAreaPositions.includes(point.position)));
+  assert.deepEqual(unedited.control_points.o, previousO, "Unedited 13-point profile preserves its original knots");
+  assert.equal(normalizedAreaTuningPoints("o").at(-1).gain, previousO.at(-1).gain);
+  state.vowelAreaTuning = normalizeLoadedAreaTuning(unedited);
+  assert.deepEqual(applyAreaTuning(flat, "u"), oldCurve, "Unedited legacy /u/ profile round-trip");
+  setAreaTuningPoint("u", 5, 1.22);
+  displayed[5] = 1.22;
+  assert.deepEqual(normalizedAreaTuningPoints("u").map(point => point.gain), displayed, "First A(x) edit preserves the other sampled gains");
+  assert.deepEqual(exportVowelAreaTuning().control_points.o, previousO, "Editing /u/ leaves legacy /o/ intact");
+  setAreaTuningPoint("o", 0, 0.66);
+  setAreaTuningPoint("o", 18, 1.45);
+  const tuned = exportVowelAreaTuning();
+  assert.equal(tuned.control_points.u.length, 19);
+  assert.equal(tuned.control_points.o.length, 19);
+  const beforeSave = applyAreaTuning(flat, "u");
+  state.vowelAreaTuning = normalizeLoadedAreaTuning(tuned);
+  assert.deepEqual(applyAreaTuning(flat, "u"), beforeSave, "Edited /u/ A(x) curve round-trip");
+  assert.equal(applyAreaTuning(flat, "o")[0], 0.66, "The first /o/ handle controls the glottal end");
+  assert.equal(applyAreaTuning(flat, "o")[100], 1.45, "The final /o/ handle controls the lip end");
+  state.vowelAreaTuning = {};
+  const before = buildLiveVowelParameters("u");
+  setAreaTuningPoint("u", 0, 1.3);
+  const inlet = buildLiveVowelParameters("u");
+  assert.ok(inlet.areas[0] > before.areas[0]);
+  assert.equal(inlet.radiation.aperture_area_cm2, before.radiation.aperture_area_cm2);
+  setAreaTuningPoint("u", 18, 1.45);
+  const outlet = buildLiveVowelParameters("u");
+  assert.equal(outlet.areas[0], inlet.areas[0]);
+  assert.ok(outlet.radiation.aperture_area_cm2 > inlet.radiation.aperture_area_cm2);
+  state.vowelAreaTuning = {};
+}
+setAreaTuningPoint("i", 10, 1.35);
+setAreaTuningPoint("i", 11, 1.35);
 const iAreaTuned = buildTubeAreaFunction(state.vocalTractGeometry, "i", PREVIEW_SAMPLE_RATE);
-if (totalAreaDelta(iAreaBaseline, iAreaTuned) < 0.5 || iAreaTuned.vowel_area_tuning?.find((point) => point.position === 0.66)?.gain !== 1.35) {
+if (totalAreaDelta(iAreaBaseline, iAreaTuned) < 0.5 || iAreaTuned.vowel_area_tuning?.[11]?.gain !== 1.35) {
   throw new Error("Vowel-specific A(x) tuning did not alter or export the /i/ area function");
 }
 const iAreaWithoutManualTuning = buildTubeAreaFunction(
@@ -573,7 +693,30 @@ for (let index = 0; index < Math.min(tunedI.samples.length, untunedI.samples.len
 if (tunedWaveDelta / 4096 < 0.001) {
   throw new Error("Vowel-specific A(x) tuning did not affect synthesized audio");
 }
-state.vowelWidthTuning = { i: normalizedWidthTuningPoints("i").map((point) => point.position === 0.82 ? { ...point, gain: 1.3 } : point) };
+{
+  const legacyWidths = legacyAreaPositions.map(position => ({ position, gain: position === 0.94 ? 0.8 : 1 }));
+  state.vowelWidthTuning = normalizeLoadedWidthTuning({ control_points: { o: legacyWidths } });
+  assert.deepEqual(exportVowelWidthTuning().control_points.o, legacyWidths);
+  assert.equal(normalizedWidthTuningPoints("o").at(-1).gain, 0.8);
+  const beforeLip = buildTubeAreaFunction(state.vocalTractGeometry, "o", PREVIEW_SAMPLE_RATE);
+  const beforeLive = buildLiveVowelParameters("o");
+  setWidthTuningPoint("o", 7, 1.2);
+  const afterLip = buildTubeAreaFunction(state.vocalTractGeometry, "o", PREVIEW_SAMPLE_RATE);
+  const afterLive = buildLiveVowelParameters("o");
+  assert.equal(afterLip.cross_sections_2_5d.at(-1).width_tuning_gain, 1.2);
+  assert.ok(afterLip.cross_sections_2_5d.at(-1).coronal_width_cm > beforeLip.cross_sections_2_5d.at(-1).coronal_width_cm);
+  assert.equal(afterLip.cross_sections_2_5d.at(-1).sagittal_height_cm, beforeLip.cross_sections_2_5d.at(-1).sagittal_height_cm);
+  assert.equal(afterLive.areas[0], beforeLive.areas[0]);
+  assert.ok(afterLive.radiation.aperture_area_cm2 > beforeLive.radiation.aperture_area_cm2);
+  const edited = exportVowelWidthTuning();
+  assert.deepEqual(edited.control_points.o.slice(0, -1), legacyWidths);
+  assert.deepEqual(edited.control_points.o.at(-1), { position: 1, gain: 1.2 });
+  state.vowelWidthTuning = normalizeLoadedWidthTuning(edited);
+  assert.deepEqual(buildLiveVowelParameters("o").areas, afterLive.areas);
+  assert.equal(normalizedWidthTuningPoints("u").at(-1).gain, 1);
+  state.vowelWidthTuning = {};
+}
+setWidthTuningPoint("i", 5, 1.3);
 const iWidthTuned = buildTubeAreaFunction(state.vocalTractGeometry, "i", PREVIEW_SAMPLE_RATE);
 const widthIndex = Math.round(0.82 * (iWidthTuned.cross_sections_2_5d.length - 1));
 if (totalAreaDelta(iAreaBaseline, iWidthTuned) < 0.25
@@ -604,7 +747,7 @@ state.auditoryEvaluationLog = [{
 const calibrationExport = buildExport();
 if (calibrationExport.vowel_width_tuning?.control_points?.i?.find((point) => point.position === 0.82)?.gain !== 1.3
   || calibrationExport.auditory_evaluation_log?.[0]?.phoneme_clarity !== 4
-  || normalizeLoadedWidthTuning(calibrationExport.vowel_width_tuning).i?.length !== AREA_TUNING_HANDLES.length
+  || normalizeLoadedWidthTuning(calibrationExport.vowel_width_tuning).i?.length !== 8
   || normalizeAuditoryEvaluationLog(calibrationExport.auditory_evaluation_log)[0]?.note !== "low-frequency balance check") {
   throw new Error("W(x) tuning or auditory-evaluation records did not survive profile serialization");
 }
@@ -763,6 +906,25 @@ const aOnly = synthesizeSyllable("a");
 if (ka.samples.length <= aOnly.samples.length || ka.onset_model?.consonant !== "k" || ka.vowel !== "a") {
   throw new Error("CV syllable synthesis did not prepend a consonant onset");
 }
+function checkAuditionLevel(audio) {
+  const { samples, sampleRate } = audio;
+  const meter = createAuditionLevelMeter(sampleRate);
+  const start = Math.round(samples.length * 0.30);
+  const end = Math.round(samples.length * 0.70);
+  let energy = 0, peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const weighted = meter.sample(samples[i]);
+    if (i >= start && i < end) energy += weighted * weighted;
+    peak = Math.max(peak, Math.abs(samples[i]));
+  }
+  const levelErrorDb = 10 * Math.log10(energy / (end - start) / AUDITION_TARGET_RMS ** 2);
+  const token = audio.token ?? audio.vowel;
+  assert.ok(Math.abs(levelErrorDb) < 0.6, token + " sustained audition level error (dB): " + levelErrorDb);
+  assert.ok(peak <= AUDITION_PEAK_LIMIT + 1e-6, token + " audition peak exceeded the ceiling");
+}
+for (const audio of [ka, aOnly, untunedI, synthesizeVowel("u"), synthesizeVowel("e"), synthesizeVowel("o")]) {
+  checkAuditionLevel(audio);
+}
 if (process.env.CVD_NASAL_HIGH_RES_BENCHMARK === "1") {
   global.CVD_PHYSICAL_TUBE_OVERSAMPLING = Number(process.env.CVD_NASAL_BENCHMARK_OVERSAMPLING) || 3;
   global.CVD_PHYSICAL_TIMING_DIAGNOSTIC = true;
@@ -819,6 +981,7 @@ const nu = synthesizeSyllable("nu");
 const ne = synthesizeSyllable("ne");
 const no = synthesizeSyllable("no");
 const moraicNasal = synthesizeSyllable("n");
+for (const audio of [ma, na, ni, nu, ne, no, moraicNasal]) checkAuditionLevel(audio);
 global.CVD_PHYSICAL_TUBE_OVERSAMPLING = 3;
 const highResolutionImpulse = synthesizeKellyLochbaumTube(
   [0.9, 1.4, 2.2, 3.1, 1.8, 0.8],
@@ -956,7 +1119,7 @@ if (process.env.CVD_NASAL_PLACE_DIAGNOSTIC === "1") {
             placeGesture,
             placeGestureStrength,
             closureAreaCm2: placeGesture.release_constriction_area_cm2,
-            closureWidth: clamp(tuning.closure_width * 0.82, 0.032, 0.065),
+            closureWidth: tuning.closure_width * 0.82,
           }
         );
         coronalStrengthSweep.push({

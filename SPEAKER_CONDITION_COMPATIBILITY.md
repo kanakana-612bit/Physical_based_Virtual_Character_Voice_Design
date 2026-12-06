@@ -1,130 +1,40 @@
-# Speaker Condition And Speaker Inversion Compatibility
+# Speaker condition compatibility
 
-## Purpose
+A speaker embedding supplies a sequence of conditioning vectors to a particular synthesis model. CharacterVoiceDesigner checks the artifact format, the target model's dimensions, the association of an artifact with a checkpoint, and the input supported by the runtime.
 
-CharacterVoiceDesigner treats a speaker condition as a model-dependent
-intermediate representation. It is not an anatomical measurement, a direct
-encoding of appearance, or proof of speaker identity.
+## Artifact and model contract
 
-The reference implementation validates four independent layers:
+| Item | Representation or check |
+| --- | --- |
+| Container | Safetensors file with the suffix `.speaker.safetensors`. |
+| Tensor | The key `speaker_embedding` contains a rank-two floating-point tensor with finite values. |
+| Shape | First dimension is a positive token count. The reference token count is 16. The second dimension matches the selected model's `speaker_dim`. |
+| Model | The configuration declares support for a speaker condition. The inspection report describes its speaker dimension and relevant weights. |
+| Provenance | A companion JSON record can bind the artifact's SHA-256 digest to the model configuration digest and, when available, the checkpoint digest. |
 
-1. model structure;
-2. Speaker Inversion file format;
-3. native inference input path;
-4. semantic compatibility with the exact checkpoint.
+The compatibility tool can generate a deterministic format fixture from a seed, token count, and initialization scale. Its purpose is to exercise the serialization and dimension checks. A trained artifact represents the state optimized during Speaker Inversion with a particular model.
 
-Passing one layer does not imply that the later layers pass.
+## Native input and observation
 
-## Upstream Contract
+For the audio.cpp backend, query `GET /api/runtime/speaker-condition-capabilities?model={id}`. The service inspects the executable for the direct input and state observation capabilities. Use `available.speaker_inversion_direct_inference` to check the combination of the model branch and runtime input. Use `available.speaker_state_observation` to check support for reporting the state digest.
 
-The Irodori-TTS Speaker Inversion implementation defines:
+Select a managed artifact using `speaker_condition.file` in the speech request. The bridge validates the file and model contract and checks any supplied provenance record. A compatible native runtime loads the state into the speaker conditioning branch.
 
-- file suffix: `.speaker.safetensors`;
-- tensor key: `speaker_embedding`;
-- tensor shape: `(tokens, speaker_dim)`;
-- reference token count: 16;
-- reference initialization standard deviation: 0.02;
-- training behavior: freeze the base model and optimize only the speaker
-  embedding;
-- inference behavior: supply the optimized tensor as the speaker state instead
-  of encoding a reference waveform.
+| Response header | Meaning |
+| --- | --- |
+| `X-CVD-Speaker-Artifact-SHA256` | SHA-256 of the serialized input artifact. |
+| `X-CVD-Speaker-Condition-Shape` | Dimensions of the selected input where available. |
+| `X-CVD-Speaker-State-SHA256` | SHA-256 of the state reported by the native runtime. The input comparator converts the tensor to contiguous float32 in row-major, little-endian order. |
+| `X-CVD-Speaker-State-Shape` | Token count and vector dimension reported by the runtime. |
+| `X-CVD-Speaker-Condition-Mode` | Reported conditioning mode, such as `speaker_inversion`. |
 
-Primary sources:
+For official v4-Small generation, the request selects a training-workspace artifact using `backend_conditioning.speaker_inversion_embedding`. The service resolves that managed name and checks the model association recorded in its companion metadata when present. [Speech request contract](API_CONTRACT.md)
 
-- [Irodori-TTS repository](https://github.com/Aratako/Irodori-TTS)
-- [speaker_inversion.py](https://github.com/Aratako/Irodori-TTS/blob/main/irodori_tts/speaker_inversion.py)
-- [inference_runtime.py](https://github.com/Aratako/Irodori-TTS/blob/main/irodori_tts/inference_runtime.py)
-- [VoiceDesign Speaker Inversion config](https://github.com/Aratako/Irodori-TTS/blob/main/configs/train_500m_v3_speaker_inversion.yaml)
+## Running a compatibility check
 
-## Verified Local Result
+1. Open **実験・診断** and select **Speaker互換性**.
+2. Choose one or more registered artifacts. Enable the format fixture to exercise the file contract, or enable checkpoint hashing to record the digest of the model weights.
+3. Run the check and open the job's report. Review the model's speaker dimension, each artifact's shape and numerical statistics, its model-binding status, and the runtime's direct-input capability.
+4. To compare an input state with the state used in a generation, select the artifact in **観測疎通** and inspect the digest comparison. [Observation protocol](OBSERVATION_PROTOCOL.md)
 
-The installed `Irodori-TTS-600M-v3-VoiceDesign` checkpoint reports:
-
-- `use_speaker_condition: true`;
-- `speaker_dim: 768`;
-- speaker encoder and normalization weights;
-- speaker key/value projections from 768 to the model width;
-- model JSON equal to the checkpoint `config_json` metadata.
-
-A deterministic, non-semantic format fixture produces a 49,264-byte
-Safetensors file containing one `float32` tensor with shape `(16, 768)`. It
-passes the upstream storage contract and the installed model's dimensional
-contract. The fixture is random initialization, contains no learned voice, and
-must never be used as evidence of voice compatibility.
-
-The original inspected audio.cpp release accepts reference audio and internally
-encodes its speaker condition, but does not expose a direct speaker-state
-override. CharacterVoiceDesigner now carries a pinned source patch that loads
-the official `speaker_embedding` tensor, creates an all-valid mask, and feeds
-the existing `IrodoriSpeakerCondition` path without running the reference
-encoder. Capability reporting scans the installed binary, so the presence of a
-patched source tree alone cannot produce a false ready state.
-
-## Local Tools
-
-Run:
-
-```powershell
-.\verify_speaker_inversion.bat --create-format-fixture
-```
-
-or:
-
-```bash
-./verify_speaker_inversion.sh --create-format-fixture
-```
-
-The ignored `speaker_condition_results/` directory receives:
-
-- `compatibility.json`: machine-readable compatibility layers;
-- `SPEAKER_INVERSION_COMPATIBILITY_REPORT.md`: review summary;
-- `speaker_inversion_voice_design.reference.yaml`: target-model training
-  configuration reference;
-- optional deterministic format fixture and provenance sidecar.
-
-Supply an existing artifact with repeated `--embedding` arguments. Use
-`--hash-model` only when a full checkpoint hash is required; it reads the
-complete multi-gigabyte weights file.
-
-The reports include tensor statistics and hashes but never raw embedding
-values. Sidecars distinguish deterministic format fixtures from semantically
-trained artifacts and bind artifacts to the model configuration or full
-checkpoint hash when available.
-
-`state_f32le_sha256` is defined as SHA-256 over the tensor converted to
-contiguous float32 values and serialized in row-major little-endian order.
-audio.cpp computes the same digest after loading and validating the tensor.
-Shape is reported separately, so this digest is a transport/consumption check,
-not a portable model identity or semantic voice identifier. It can still link
-repeated use of the same state, so a digest derived from a real person's
-consented voice data remains local research metadata and must not be published
-without an appropriate consent and provenance basis.
-
-## Native Integration Acceptance Criteria
-
-Direct inference is available only in a binary for which all of the following
-are satisfied:
-
-1. audio.cpp accepts a bounded local `.speaker.safetensors` path or validated
-   tensor payload; implemented;
-2. the loader checks suffix, key, rank, finite floating values, token count, and
-   exact `speaker_dim`; implemented;
-3. reference audio and direct embedding inputs are mutually exclusive;
-   implemented;
-4. the direct tensor bypasses the speaker encoder and reaches the existing
-   speaker-state branch; implemented;
-5. normal inference remains unchanged when no direct condition is supplied;
-   request-path regression tests implemented and Ubuntu real-audio operation
-   confirmed;
-6. native and Designer-side canonical state hashes are compared without
-   serializing raw values; implemented, Ubuntu GPU observation pending;
-7. held-out texts evaluate cross-text voice stability and acoustic drift;
-   deferred;
-8. the artifact was optimized against the exact checkpoint recorded in its
-   provenance sidecar.
-
-Appearance-derived physical controls may guide a later optimization objective,
-but CharacterVoiceDesigner must not fabricate the 12,288 latent values from
-external appearance measurements. Any training audio, real-person embedding
-evaluator, or identity claim requires separate consent, ethics, and provenance
-review.
+The command-line verifier accepts repeated `--embedding` arguments, `--create-format-fixture`, and `--hash-model`. Its results include a JSON compatibility report, a Markdown summary, and a YAML training-configuration reference derived from the target model.

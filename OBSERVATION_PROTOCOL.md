@@ -1,129 +1,47 @@
-# TTS Generation Observation Protocol
+# TTS generation observation protocol
 
-## Purpose
+An observation connects a speech request to its synthesis settings, output measurements, and execution time. The caller receives the generated WAV and an identifier for a separate JSON record.
 
-The observation path records enough local provenance to compare generation
-conditions without changing the request sent to audio.cpp or the WAV returned
-to the caller. It is an engineering diagnostic interface, not a model-control
-interface.
+## Request and retrieval
 
-Observation is opt-in per request. Records are written only under the ignored
-`runtime/observations/` directory on the user's PC. The generated WAV is not
-copied into the record.
-
-## Request
-
-Add an `observation` object to the normal
-`POST /api/audio-cpp/speech` request:
+Add the following member to the JSON body for `POST /api/audio-cpp/speech`. This example enables timing and pitch analysis and asks the runtime to report internal conditioning information.
 
 ```json
 {
-  "model": "irodori-vdes",
-  "input": "これは観測用の発話です。",
-  "seed": 20260730,
-  "num_inference_steps": 20,
-  "options": {
-    "caption": "自然で聞き取りやすい日本語音声。",
-    "caption_guidance_scale": 2.0,
-    "duration_scale": 1.0
-  },
   "observation": {
     "enabled": true,
-    "label": "identity-baseline",
-    "include_text": false,
     "analyze_f0": true,
-    "capture_internal_conditions": true,
-    "latent_snapshot_steps": [4, 8, 12, 16, 20]
+    "capture_internal_conditions": true
   }
 }
 ```
 
-The bridge removes `observation` before forwarding the request to audio.cpp.
-The response remains `audio/wav`. A successfully persisted record adds:
+| Observation option | Behavior |
+| --- | --- |
+| `enabled` | Enables one observation for this request. Defaults to false. |
+| `label` | An optional label of up to 64 ASCII letters, digits, periods, colons, underscores, or hyphens. |
+| `include_text` | The default text record consists of a SHA-256 digest, character count, and UTF-8 byte count for each of the utterance and caption. Setting this option to true adds each string to its record. |
+| `analyze_f0` | Requests pitch analysis of WAV data. Defaults to true. |
+| `capture_internal_conditions` | Marks the request for internal condition information. Defaults to false. |
 
-```text
-X-CVD-Observation-ID: 20260730T013352.366878Z-88eeeb0625cb
-```
+Read `X-CVD-Observation-ID` from the response after the record has been saved. Pass this opaque identifier to `GET /api/runtime/observations/{id}`. Use `GET /api/runtime/observation-capabilities?model={id}` to inspect the selected model's architecture and expected state dimensions.
 
-Read that record from:
+## Reading the record
 
-```text
-GET /api/runtime/observations/{observation_id}
-```
+The record uses the schema `cvd_tts_observation_0.2`.
 
-Runtime capabilities and model dimensions are available from:
+| Field | Meaning |
+| --- | --- |
+| `model` | Model identifier and available architecture, configuration digest, and checkpoint metadata. |
+| `request` | Language, seed, inference steps, text and caption records, generation options, and F0 postprocessing settings. |
+| `response.upstream_audio` | Digest and byte count of the backend response. `same_as_returned` records byte equality with the returned waveform. |
+| `response.audio` | Digest and byte count of the returned audio. For WAV output the record includes format and duration. Successful pitch analysis adds F0 statistics. |
+| `response.postprocess_f0` | Measurements of the applied pitch correction. |
+| `internal_conditions.speaker_condition` | Expected dimension and reported state information. With a managed speaker condition, this can include artifact and state digests, shape, and conditioning mode. |
+| `timing` | Elapsed seconds for inference, postprocessing, and the complete request. |
 
-```text
-GET /api/runtime/observation-capabilities?model=irodori-vdes
-```
+For a corrected waveform, compare the backend and returned audio measurements. For a managed speaker state, `matches_input_state` reports whether the runtime's digest matches the digest of the input tensor converted to contiguous little-endian float32. A boolean result indicates that both digests were available for comparison. The `status` field distinguishes completed and failed observations. A failed observation carries an error category, message, and elapsed time. [Speaker condition compatibility](SPEAKER_CONDITION_COMPATIBILITY.md)
 
-## Stored Fields
+## Checking repeatability
 
-The current schema is `cvd_tts_observation_0.2`. It stores:
-
-- model id, model-config SHA-256, model weight size, and architecture fields;
-- seed, inference steps, language, conditioning scales, and postprocess settings;
-- SHA-256 and length of input text and caption;
-- upstream, postprocess, and total elapsed time;
-- upstream and returned WAV SHA-256, PCM format, duration, and optional WORLD
-  F0 statistics, kept separate when waveform postprocessing is enabled;
-- expected Speaker, Caption, and audio-latent dimensions;
-- managed speaker-condition artifact hash, canonical float32 state hash,
-  native-consumed state hash, shape, mode, and exact-match result when direct
-  Speaker Inversion is selected;
-- requested latent snapshot steps and whether each internal value was observed.
-
-`include_text` defaults to `false`. When false, neither the input text nor the
-caption value is stored. The generated WAV is never stored by this protocol.
-
-## Native Runtime Boundary
-
-The patched audio.cpp runtime exposes a digest, shape, and mode for the
-Speaker-condition state, but not its raw tokens. Caption-condition tokens,
-initial audio latent, intermediate latent snapshots, and Duration Predictor
-output remain unavailable. The record therefore distinguishes
-`capture_requested` from `observed` for every field.
-
-The bridge accepts these native response headers:
-
-- `X-AudioCpp-Predicted-Duration-Seconds`
-- `X-AudioCpp-Predicted-Duration-Frames`
-- `X-AudioCpp-Speaker-Condition-SHA256`
-- `X-AudioCpp-Speaker-Condition-Shape`
-- `X-AudioCpp-Speaker-Condition-Mode`
-- `X-AudioCpp-Caption-Condition-SHA256`
-- `X-AudioCpp-Initial-Latent-SHA256`
-
-The speaker digest is SHA-256 over the exact contiguous float32 little-endian
-state consumed by inference. Designer computes the same canonical digest while
-validating a managed artifact and records `matches_input_state`. Hashes prove
-transport parity and condition reuse without placing raw model tensors in HTTP
-headers. Raw tensor export is intentionally not implemented.
-
-## Parity Test
-
-With audio.cpp running locally:
-
-```powershell
-runtime\mm\Scripts\python.exe tests\observation_runtime_smoke.py --steps 4
-```
-
-```bash
-runtime/mm/bin/python tests/observation_runtime_smoke.py --steps 4
-```
-
-The smoke test generates the same seed and conditions once without observation
-and once with observation, then requires byte-identical WAV output.
-
-To verify a managed Speaker Inversion artifact and the patched native state
-path on Ubuntu:
-
-```bash
-runtime/mm/bin/python tests/observation_runtime_smoke.py \
-  --steps 4 \
-  --speaker-condition character-a.speaker.safetensors
-```
-
-The command additionally requires `speaker_inversion` mode and
-`matches_input_state: true`. The artifact must already be directly under
-`runtime/speaker_conditions/`.
+Run **観測疎通** in **実験・診断** with the desired step count. The tool requests two generations using the same model, seed, text, and conditioning and compares their WAV bytes. One request enables observation. The report records byte equality. Selecting a managed speaker artifact also checks that the runtime reported the `speaker_inversion` mode and an exact state-digest match.

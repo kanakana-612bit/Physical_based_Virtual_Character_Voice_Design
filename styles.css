@@ -2260,18 +2260,13 @@ summary {
   margin-top: 0;
 }
 
-.nasal-heading > div,
-.nasal-heading label {
+.nasal-heading > div {
   display: grid;
   gap: 5px;
 }
 
 .nasal-heading h3 {
   margin: 0;
-}
-
-.nasal-heading select {
-  min-width: 180px;
 }
 
 .nasal-visual-grid {

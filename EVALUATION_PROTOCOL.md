@@ -1,107 +1,40 @@
-# Voice Evaluation Protocol
+# Voice evaluation protocol
 
-## Scope
+The evaluator measures generated WAVs and compares their pitch, spectral shape, delivery and waveform quality. Each candidate has its own record, so differences can be traced back to a particular utterance and generation condition.
 
-`evaluate_voice.py` evaluates WAV outputs locally and writes:
+## Measurements
 
-- `evaluation.json`: complete machine-readable measurements and provenance;
-- `features.csv`: flattened numeric features for statistical analysis;
-- `EVALUATION_REPORT.md`: a compact human-readable summary.
+| Group | Measurements |
+| --- | --- |
+| Source and prosody | WORLD estimates the fundamental frequency (F0) across voiced frames. The report includes the median, percentiles, contour slope, voiced fraction and, when a target is supplied, pitch error in semitones. |
+| Spectral shape | Spectral centroid, 85% energy roll-off, flatness, tilt, energy ratios across frequency bands and MFCC-like descriptors. |
+| Delivery | Activity, pauses, level dynamics and, when the manifest supplies spoken text, characters per second. |
+| Waveform quality | Duration, peak, RMS level, clipping ratio, DC offset, zero-crossing rate and abrupt sample changes. Warning flags identify conditions such as low level and possible clipping. |
 
-The built-in evaluator does not identify a person. It separates four measurement groups:
+The evaluator converts WAV input to mono at 16 kHz for analysis. The short-time spectral and delivery measurements use 40 ms frames spaced 10 ms apart.
 
-1. **Source and prosody**: WORLD F0 distribution, contour tendency, and target error.
-2. **Acoustic timbre proxy**: spectral centroid, roll-off, flatness, tilt, band ratios, and MFCC-like descriptors.
-3. **Delivery style**: activity, pauses, level dynamics, and optional characters per second.
-4. **Waveform quality**: peak, RMS, clipping, DC offset, zero crossing, and discontinuity warnings.
+## Inputs and reports
 
-These are engineering comparison proxies. They are not clinical measurements, and no
-metric should be interpreted as a diagnosis, age estimate, disease estimate, or proof
-of speaker identity.
+Use the evaluation command with a candidate WAV. The following example evaluates a candidate against a reference with a target of 220 Hz.
 
-## Basic Use
-
-```bash
-./evaluate_voice.sh \
-  --input output_wavs \
-  --reference reference_wavs \
-  --manifest evaluation_manifest.json \
-  --target-f0 220
+```text
+python evaluate_voice.py --input candidate.wav --reference reference.wav --target-f0 220
 ```
 
-Windows:
+The Windows and Linux evaluation launchers accept the same options. Repeat `--input` and `--reference` to include more files or WAV collections. Use `--output` to select the report destination. An optional `--manifest` links each WAV by filename to its text, text ID and target F0. A matching observation ID also links the request, model, timing and generated-audio digest.
 
-```powershell
-.\evaluate_voice.bat --input output_wavs --reference reference_wavs --target-f0 220
-```
+| Report | Contents |
+| --- | --- |
+| `evaluation.json` | Candidate and reference records, generation provenance when available, group measurements and comparisons. |
+| `features.csv` | One row per candidate with numeric features for statistical analysis. |
+| `EVALUATION_REPORT.md` | A summary of duration, F0, target error, level, clipping, reference distance and warning flags for each candidate. |
 
-The input and reference options accept either WAV files or directories and may be
-repeated. The default output is an ignored timestamped directory under
-`evaluation_results/`.
+## Controlled comparison
 
-## Manifest and Observation Link
+1. Select passages from the supplied Japanese evaluation set and use the same passages in each condition.
+2. Fix the model, caption, seed, inference steps and postprocessing for the baseline. Generate and evaluate every passage.
+3. Change one control and repeat. Compare the results for matching passages and retain the per-file records alongside the group summaries.
 
-An optional manifest associates generated files with evaluation text and the opt-in
-generation observation record:
+The report compares each candidate with each reference for source and prosody, spectral shape, and delivery. A combined distance pools the features from those groups. With at least three records across candidates and references, the evaluator standardizes shared numeric features against the pooled sample and calculates the root mean square of their standardized differences. Keeping the sample set fixed gives distances on a common scale.
 
-```json
-{
-  "items": [
-    {
-      "file": "candidate-01.wav",
-      "text_id": "N1",
-      "text": "今日は静かな部屋で、短い文章を読みます。",
-      "target_f0_hz": 220,
-      "observation_id": "20260730T120000.000000Z-0123456789ab"
-    }
-  ]
-}
-```
-
-When the observation record exists under `runtime/observations/`, the evaluator copies
-only its generation provenance, hashes, and timing into the evaluation record. It does
-not copy or store WAV data.
-
-## Comparison Design
-
-Use the supplied `evaluation_texts.ja.json` as a minimum regression set. It contains
-project-authored neutral sentences and the public-domain K2-K7 passages that exposed
-text-dependent voice drift in the existing experiments.
-
-For a controlled run:
-
-1. Fix model, caption, seed, inference steps, and post-processing.
-2. Generate every text in the same evaluation set.
-3. Repeat with one control variable changed.
-4. Report each metric group separately.
-5. Preserve per-file records; do not report only a single aggregate score.
-
-Source/prosody, spectral-timbre, delivery-style, and combined proxy distances are
-reported separately. Robust distances require at least three candidate/reference
-records and are standardized within each evaluation run. Their absolute values are
-therefore not comparable across reports with different samples.
-
-## Optional Independent Speaker Embedding
-
-`speechbrain-ecapa` is available only as an explicit adapter. It is disabled by
-default, is not installed automatically, and does not download a model unless
-`--allow-model-download` is supplied.
-
-```bash
-./evaluate_voice.sh \
-  --input output_wavs \
-  --reference reference_wavs \
-  --speaker-backend speechbrain-ecapa \
-  --speaker-model /local/path/to/spkrec-ecapa-voxceleb
-```
-
-The adapter stores only embedding dimensions, hashes, and pairwise cosine similarity
-in reports. Raw embeddings are not serialized.
-
-The reference SpeechBrain ECAPA model was trained on VoxCeleb, which is derived from
-recordings of real people. Under this project's ethics policy, installing or using it
-requires a separate, explicit review of the intended evaluation and redistribution
-conditions. It must not be enabled merely because it is technically convenient.
-
-Speaker-embedding similarity is model- and corpus-dependent. It is not a universal
-identity threshold and must remain separate from the built-in acoustic proxy distance.
+An optional SpeechBrain ECAPA adapter computes a separate pairwise cosine similarity for speaker embeddings. Select it with `--speaker-backend speechbrain-ecapa` and specify the model with `--speaker-model`. The record includes the embedding dimension and digest along with the model metadata. Use a common model for comparisons across candidate and reference signals.
