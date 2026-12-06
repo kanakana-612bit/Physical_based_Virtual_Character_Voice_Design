@@ -39,7 +39,7 @@ This audit applies the project's public-release evidence policy to sources relev
 | Baudouin et al. 2026 historical-individual vocal-tract reconstruction | Single-individual reconstruction conflicts with the project's no-individual-case public evidence scope. It is not used for numeric priors, architecture, or validation. |
 | Case reports and individual clinical reports | Consent and reuse scope may not cover character-voice engineering; high re-identification and overfitting risk. |
 | Participant IDs, ID-like values, row-level records, clinical images, or cross-table linkage keys | Outside the approved aggregate-only workflow. |
-|  | Individual clinical biobank data and all derivatives | Explicitly excluded from this research, for both public and private implementations. |
+| Individual clinical biobank data and all derivatives | Explicitly excluded from this research, for both public and private implementations. |
 | Mouse tracheal measurements as human numeric priors | Species mismatch. They may inform general experimental vocabulary only and are not imported into the model. |
 | Lifestyle history, disease history, inflammation, or airway-narrowing mappings | No validated and ethically scoped mapping has been approved. These remain discussion-only future research topics and are excluded from the public implementation. |
 
