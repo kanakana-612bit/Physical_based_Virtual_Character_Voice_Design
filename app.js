@@ -5812,18 +5812,21 @@ function renderPublicationReferences() {
     const labelCell = document.createElement("td");
     const roleCell = document.createElement("td");
 
-    const href = source.doi ? `https://doi.org/${source.doi}` : source.url;
-    const title = document.createElement(href ? "a" : "span");
-    title.textContent = source.label ?? key;
-    if (href) {
-      title.href = href;
-      title.target = "_blank";
-      title.rel = "noreferrer";
-    }
-    const keyLine = document.createElement("small");
-    keyLine.textContent = source.doi ? `DOI: ${source.doi}` : source.url ? "公式資料・公開ページ" : "DOI未確認";
     numberCell.textContent = `[${referenceNumber(key)}]`;
-    labelCell.append(title, keyLine);
+    for (const publication of source.publications ?? [source]) {
+      const href = publication.doi ? `https://doi.org/${publication.doi}` : publication.url;
+      const title = document.createElement(href ? "a" : "span");
+      title.textContent = publication.label ?? key;
+      if (href) {
+        title.href = href;
+        title.target = "_blank";
+        title.rel = "noreferrer";
+      }
+      const keyLine = document.createElement("small");
+      const identifier = publication.doi ? `DOI: ${publication.doi}` : publication.url ? "公式資料・公開ページ" : "DOI未確認";
+      keyLine.textContent = [publication.byline, identifier].filter(Boolean).join(" · ");
+      labelCell.append(title, keyLine);
+    }
 
     const details = [
       source.use,
@@ -5832,7 +5835,8 @@ function renderPublicationReferences() {
     ].filter(Boolean).join("\n");
     labelCell.tabIndex = 0;
     labelCell.dataset.tooltip = details;
-    labelCell.setAttribute("aria-label", `${source.label ?? key}。${details}`);
+    const citationText = source.publications?.map(paper => `${paper.label}。${paper.byline}`).join("。") ?? source.label ?? key;
+    labelCell.setAttribute("aria-label", `${citationText}。${details}`);
     roleCell.textContent = source.publication_use ?? "reference";
 
     row.append(numberCell, labelCell, roleCell);

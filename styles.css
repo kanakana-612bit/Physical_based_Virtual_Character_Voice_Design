@@ -2847,7 +2847,7 @@ summary {
   margin: 0 0 12px;
   padding: 10px;
   border-left: 4px solid var(--accent);
-  background: #f2f4f5;
+  background: var(--surface-2);
   color: var(--ink);
 }
 

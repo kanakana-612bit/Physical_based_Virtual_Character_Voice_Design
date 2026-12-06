@@ -292,14 +292,30 @@ window.CVL_REFERENCE = {
       display_in_reference_table: false,
     },
     localPdfGrowthPriors: {
-      label: "Local PDF-derived Japanese growth and respiratory priors",
-      citation_label: "PDF由来成長基準",
+      label: "学童の頭部成長、小児の副鼻腔発達、若年者の呼吸機能",
+      citation_label: "頭部成長・副鼻腔発達・呼吸機能",
+      publications: [
+        {
+          label: "学童の頭部成長の縦断的観察",
+          byline: "甲野藤ウタ、松浦悠紀子、雁部愛、高橋キヨ子（1978年）",
+          doi: "10.11428/jhej1951.29.527",
+        },
+        {
+          label: "画像診断における成育の診方　成長発達を考慮した小児頭頸部画像診断",
+          byline: "宮坂実木子（2005年）",
+          doi: "10.11374/shonijibi1980.26.1_73",
+        },
+        {
+          label: "日本人の若年者（10歳から20歳）の呼吸機能検査の基準値",
+          byline: "田村弦、高梨信吾、佐々木昌博、小林仁、山内広平、進藤千代彦、飛田渉、井上洋西（2006年）",
+          doi: "10.11389/jjars.44120916",
+        },
+      ],
       local_cache: "local_pdf_growth_priors.js",
-      use: "Provides manually extracted aggregate references for school-age head growth, pediatric sinus development, and young respiratory-function equations. Pediatric intubation papers are citation-only plausibility checks.",
-      privacy_note: "Aggregate/manual-extract values only. No participant-level records.",
+      use: "学童の頭部寸法の参考値、小児の副鼻腔発達を表す設計係数、10～20歳の呼吸機能推定式の出典。",
       evidence_level: "manual_extract",
-      publication_use: "aggregate_prior_and_clinical_plausibility_check",
-      public_release_status: "aggregate values usable with source scope; pediatric intubation values excluded",
+      publication_use: "集団参考値・発達傾向・推定式",
+      public_release_status: "出典を併記",
     },
     yumigeta2019BodyFatDistribution: {
       label: "Yumigeta et al. 2019, Characteristics of body fat distribution based on somatotype in Japanese young women",
